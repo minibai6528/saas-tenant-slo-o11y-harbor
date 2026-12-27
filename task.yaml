@@ -1,0 +1,42 @@
+id: saas_tenant_slo_o11y_harbor
+name: Multi-Tenant SaaS SLO Attribution & Redacted Observability Retrofit
+category: backend
+track: B4-saas-multi-tenant-observability
+difficulty: hard
+language: python
+runtime:
+  python: "3.12"
+  database: "postgres:16-alpine"
+  cpus: 2
+  memory_gb: 1.5
+  offline: true
+  network_policy: internal_bridge_only
+seed: 173081
+dataset:
+  tenants: 35
+  requests: 3800
+  shards: 5
+  slo_window_seconds: 300
+budgets:
+  max_prometheus_series: 350
+  max_p95_overhead_pct: 5.0
+  min_mutation_detection_rate: 0.90
+  max_cold_build_sec: 90
+  max_verifier_sec: 45
+milestones:
+  dag: milestones/DAG.json
+  trace: milestones/trace.jsonl
+  root_trace: trace.jsonl
+  checkpoints_dir: checkpoints
+evaluation:
+  instruction: instruction.md
+  solution: solution/solve.sh
+  patch: solution/reference.patch
+  alt_patch: solution/alt_impl.patch
+  tests:
+    - tests/test_outputs.py
+    - tests/test_anti_cheat.py
+  verify_all: audit/verify_all.sh
+  lightweight_check: audit/lightweight_check.sh
+license: MIT
+author: NodenzaSolver <nodenzasolver@users.noreply.local>

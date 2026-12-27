@@ -1,0 +1,31 @@
+[project]
+name = "saas-tenant-slo-o11y-harbor"
+version = "1.0.0"
+description = "Offline multi-tenant SaaS SLO attribution and redacted observability Harbor benchmark"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["B008"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "app",
+    "fixtures",
+    "tools",
+    "helpers",
+    "slo_fixtures",
+    "test_pillar1_baseline_tracing",
+    "test_pillar2_metrics_slo",
+    "test_pillar3_alerts_neighbors",
+    "test_pillar4_triage_parity_overhead",
+]
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+testpaths = ["tests"]
