@@ -55,11 +55,12 @@ class DatabaseClient:
         sql_files = sorted(MIGRATIONS_DIR.glob("*.sql"))
         for sql_file in sql_files:
             version = sql_file.stem
-            statements = [
-                stmt.strip()
-                for stmt in sql_file.read_text(encoding="utf-8").split(";")
-                if stmt.strip() and not stmt.strip().startswith("--")
+            lines = [
+                ln
+                for ln in sql_file.read_text(encoding="utf-8").splitlines()
+                if not ln.lstrip().startswith("--")
             ]
+            statements = [s.strip() for s in "\n".join(lines).split(";") if s.strip()]
             with self.cursor(commit=True) as cur:
                 for stmt in statements:
                     cur.execute(stmt)
