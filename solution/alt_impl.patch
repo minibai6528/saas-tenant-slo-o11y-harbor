@@ -1,5 +1,5 @@
 diff --git a/environment/app/log_scrubber.py b/environment/app/log_scrubber.py
-index cb91e64..cd7165a 100644
+index cb91e64..70d3dac 100644
 --- a/environment/app/log_scrubber.py
 +++ b/environment/app/log_scrubber.py
 @@ -1,8 +1,11 @@
@@ -20,7 +20,7 @@ index cb91e64..cd7165a 100644
  )
  
 +_COMBINED_RE = re.compile(
-+    r"(?P<bearer>(?i)\bBearer\s+(?!sha256:[0-9a-f]{12}\b)[A-Za-z0-9._\-]{8,})"
++    r"(?P<bearer>(?i:\bBearer)\s+(?!sha256:[0-9a-f]{12}\b)[A-Za-z0-9._\-]{8,})"
 +    r"|(?P<email>\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b)"
 +    r"|(?P<token>\b(?:saas_key|tnt_tok)_[A-Za-z0-9_\-]{8,}\b)"
 +    r"|(?P<ipv4>\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}"
