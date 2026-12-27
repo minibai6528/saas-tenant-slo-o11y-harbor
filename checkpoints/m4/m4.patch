@@ -1,0 +1,1252 @@
+diff --git a/environment/app/log_scrubber.py b/environment/app/log_scrubber.py
+index cb91e64..826875a 100644
+--- a/environment/app/log_scrubber.py
++++ b/environment/app/log_scrubber.py
+@@ -1,9 +1,13 @@
+ # SPDX-License-Identifier: MIT
+-"""Deterministic email, IP, and auth-token redaction module (M2 target)."""
++"""Deterministic email, IP, and auth-token redaction module."""
+ 
+ from __future__ import annotations
+ 
++import hashlib
++import ipaddress
++import re
+ from collections.abc import Mapping
++from functools import lru_cache
+ from typing import Any
+ 
+ SENSITIVE_KEYS: frozenset[str] = frozenset(
+@@ -23,17 +27,84 @@ SENSITIVE_KEYS: frozenset[str] = frozenset(
+     }
+ )
+ 
++_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
++_BEARER_RE = re.compile(r"(?i)\b(Bearer)\s+(?!sha256:[0-9a-f]{12}\b)([A-Za-z0-9._\-]{8,})")
++_TOKEN_RE = re.compile(r"\b(?:saas_key|tnt_tok)_[A-Za-z0-9_\-]{8,}\b")
++_IPV4_RE = re.compile(
++    r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b"
++)
++_IPV6_RE = re.compile(
++    r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Fa-f:])"
++)
++
+ 
++@lru_cache(maxsize=4096)
+ def hash_token(value: str) -> str:
+-    """Return deterministic sha256:<12hex> hash for sensitive values (implement in M2)."""
+-    raise NotImplementedError("M2 redaction hash_token is not implemented in M1 baseline")
++    """Return deterministic sha256:<12hex> hash for normalized sensitive tokens."""
++    normalized = value.strip().lower()
++    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
++    return f"sha256:{digest}"
++
++
++def _replace_ipv6(match: re.Match[str]) -> str:
++    candidate = match.group(0)
++    try:
++        ipaddress.IPv6Address(candidate)
++    except ValueError:
++        return candidate
++    return hash_token(candidate)
+ 
+ 
+ def scrub_text(text: str) -> str:
+-    """Scrub raw emails, bearer/API tokens, and IPv4/IPv6 addresses (implement in M2)."""
+-    raise NotImplementedError("M2 redaction scrub_text is not implemented in M1 baseline")
++    """Deterministically redact emails, Bearer tokens, SaaS keys, and IPv4/IPv6 addresses."""
++    if not text:
++        return text
++    cleaned = text
++    if "@" in cleaned:
++        cleaned = _EMAIL_RE.sub(lambda m: hash_token(m.group(0)), cleaned)
++    if "bearer" in cleaned.lower():
++        cleaned = _BEARER_RE.sub(lambda m: f"Bearer {hash_token(m.group(2))}", cleaned)
++    if "saas_key_" in cleaned or "tnt_tok_" in cleaned:
++        cleaned = _TOKEN_RE.sub(lambda m: hash_token(m.group(0)), cleaned)
++    if "." in cleaned:
++        cleaned = _IPV4_RE.sub(lambda m: hash_token(m.group(0)), cleaned)
++    if ":" in cleaned and cleaned.count(":") >= 2:
++        cleaned = _IPV6_RE.sub(_replace_ipv6, cleaned)
++    return cleaned
++
++
++def _scrub_sensitive_scalar(val: str) -> str:
++    stripped = val.strip()
++    if not stripped:
++        return ""
++    if stripped.lower().startswith("bearer "):
++        token = stripped[7:].strip()
++        if token.startswith("sha256:") and len(token) == 19:
++            return f"Bearer {token}"
++        return f"Bearer {hash_token(token)}"
++    if stripped.startswith("sha256:") and len(stripped) == 19:
++        return stripped
++    return hash_token(stripped)
++
++
++def _scrub_value(value: Any, *, key_name: str | None = None) -> Any:
++    if isinstance(value, Mapping):
++        return scrub_mapping(value)
++    if isinstance(value, list):
++        return [_scrub_value(item) for item in value]
++    if isinstance(value, tuple):
++        return [_scrub_value(item) for item in value]
++    if isinstance(value, str):
++        if key_name is not None and key_name.lower() in SENSITIVE_KEYS:
++            return _scrub_sensitive_scalar(value)
++        return scrub_text(value)
++    return value
+ 
+ 
+ def scrub_mapping(data: Mapping[str, Any]) -> dict[str, Any]:
+-    """Recursively scrub structured log/span attributes (implement in M2)."""
+-    raise NotImplementedError("M2 redaction scrub_mapping is not implemented in M1 baseline")
++    """Recursively scrub structured log and span attribute mappings."""
++    out: dict[str, Any] = {}
++    for key, val in data.items():
++        k_str = str(key)
++        out[k_str] = _scrub_value(val, key_name=k_str)
++    return out
+diff --git a/environment/app/metrics_guard.py b/environment/app/metrics_guard.py
+index 8ad72a8..80c925b 100644
+--- a/environment/app/metrics_guard.py
++++ b/environment/app/metrics_guard.py
+@@ -1,8 +1,12 @@
+ # SPDX-License-Identifier: MIT
+-"""Bounded-cardinality Prometheus registry and label guard (M3 target)."""
++"""Bounded-cardinality Prometheus registry and label guard."""
+ 
+ from __future__ import annotations
+ 
++from collections.abc import Sequence
++
++from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
++
+ BANNED_METRIC_LABELS: frozenset[str] = frozenset(
+     {
+         "user_id",
+@@ -34,24 +38,96 @@ ALLOWED_SHARDS: frozenset[str] = frozenset(
+     {"shard-01", "shard-02", "shard-03", "shard-04", "shard-05"}
+ )
+ MAX_PROMETHEUS_SERIES = 350
++DURATION_BUCKETS: tuple[float, ...] = (0.05, 0.12, 0.25, 0.50)
++
++
++def _status_class(status_code: int) -> str:
++    if 200 <= status_code < 300:
++        return "2xx"
++    if 400 <= status_code < 500:
++        return "4xx"
++    if 500 <= status_code < 600:
++        return "5xx"
++    return "other"
+ 
+ 
+ class MetricsGuard:
+-    """Uninstrumented M1 placeholder for bounded-cardinality Prometheus SLIs."""
++    """Isolated Prometheus CollectorRegistry enforcing strict bounded label cardinality."""
+ 
+     def __init__(self) -> None:
+-        self.enabled = False
++        self.enabled = True
++        self.registry = CollectorRegistry(auto_describe=True)
++
++        req_labels = ("tier", "route", "status_class")
++        burn_labels = ("tier", "window")
++        neighbor_labels = ("shard", "tier")
++        self.validate_label_names(req_labels)
++        self.validate_label_names(burn_labels)
++        self.validate_label_names(neighbor_labels)
++
++        self._req_duration = Histogram(
++            "saas_request_duration_seconds",
++            "Multi-tenant SaaS request latency seconds (bounded cardinality)",
++            req_labels,
++            buckets=DURATION_BUCKETS,
++            registry=self.registry,
++        )
++        self._req_total = Counter(
++            "saas_requests_total",
++            "Total multi-tenant SaaS requests by tier, route, and status class",
++            req_labels,
++            registry=self.registry,
++        )
++        self._burn_ratio = Gauge(
++            "saas_slo_budget_burn_ratio",
++            "Per-tier SLO error budget burn ratio by evaluation window",
++            burn_labels,
++            registry=self.registry,
++        )
++        self._noisy_events = Counter(
++            "saas_noisy_neighbor_events_total",
++            "Attributed noisy-neighbor contention episodes by shard and tier",
++            neighbor_labels,
++            registry=self.registry,
++        )
++
++    @staticmethod
++    def validate_label_names(labels: Sequence[str]) -> None:
++        banned = [lbl for lbl in labels if lbl in BANNED_METRIC_LABELS]
++        if banned:
++            raise ValueError(f"Banned high-cardinality Prometheus label(s): {banned}")
++
++    @staticmethod
++    def normalize_route(route: str) -> str:
++        return route if route in ALLOWED_ROUTES else "other"
++
++    @staticmethod
++    def normalize_tier(tier: str) -> str:
++        return tier if tier in ALLOWED_TIERS else "unknown"
++
++    @staticmethod
++    def normalize_shard(shard: str) -> str:
++        return shard if shard in ALLOWED_SHARDS else "other"
+ 
+     def observe_request(
+         self, tier: str, route: str, status_code: int, duration_seconds: float
+     ) -> None:
+-        return None
++        n_tier = self.normalize_tier(tier)
++        n_route = self.normalize_route(route)
++        s_class = _status_class(status_code)
++        dur = max(0.0, float(duration_seconds))
++        self._req_duration.labels(tier=n_tier, route=n_route, status_class=s_class).observe(dur)
++        self._req_total.labels(tier=n_tier, route=n_route, status_class=s_class).inc()
+ 
+     def set_burn_ratio(self, tier: str, window: str, ratio: float) -> None:
+-        return None
++        n_tier = self.normalize_tier(tier)
++        n_win = window if window in {"5m", "1h", "6h"} else "other"
++        self._burn_ratio.labels(tier=n_tier, window=n_win).set(max(0.0, float(ratio)))
+ 
+     def record_noisy_neighbor(self, shard: str, tier: str) -> None:
+-        return None
++        n_shard = self.normalize_shard(shard)
++        n_tier = self.normalize_tier(tier)
++        self._noisy_events.labels(shard=n_shard, tier=n_tier).inc()
+ 
+     def render_prometheus(self) -> str:
+-        raise NotImplementedError("M3 Prometheus /metrics is not implemented in M1 baseline")
++        return generate_latest(self.registry).decode("utf-8")
+diff --git a/environment/app/neighbor_profiler.py b/environment/app/neighbor_profiler.py
+index bb17b20..01aa539 100644
+--- a/environment/app/neighbor_profiler.py
++++ b/environment/app/neighbor_profiler.py
+@@ -1,12 +1,32 @@
+ # SPDX-License-Identifier: MIT
+-"""Shared-shard noisy-neighbor latency attribution profiler (M4 target)."""
++"""Shared-shard noisy-neighbor latency attribution profiler."""
+ 
+ from __future__ import annotations
+ 
+ from collections.abc import Iterable
+-from decimal import Decimal
++from decimal import ROUND_HALF_EVEN, Decimal
+ from typing import Any
+ 
++from app.clock import parse_iso_utc
++from app.slo_budget import Q_2, Q_4, decimal_p95
++
++
++def _filter_root_events(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
++    raw = list(events)
++    if any("stage" in ev for ev in raw):
++        roots = [ev for ev in raw if ev.get("stage") == "gateway_ingress"]
++        return roots if roots else raw
++    return raw
++
++
++def _baseline_queue_p95(window_p95s: list[Decimal]) -> Decimal:
++    if not window_p95s:
++        return Decimal("5.00")
++    ordered = sorted(window_p95s)
++    lower_half = ordered[: max(1, (len(ordered) + 1) // 2)]
++    mid = lower_half[len(lower_half) // 2]
++    return max(Decimal("5.00"), mid).quantize(Q_2, rounding=ROUND_HALF_EVEN)
++
+ 
+ def attribute_noisy_neighbors(
+     events: Iterable[dict[str, Any]],
+@@ -16,5 +36,96 @@ def attribute_noisy_neighbors(
+     share_threshold: Decimal = Decimal("0.45"),
+     queue_inflation_ms: Decimal = Decimal("50.0"),
+ ) -> dict[str, Any]:
+-    """Attribute shared-shard victim latency spikes to bursty neighbor tenants (M4)."""
+-    raise NotImplementedError("M4 attribute_noisy_neighbors is not implemented in M1 baseline")
++    """Attribute shared-shard victim queue-latency spikes to bursty neighbor tenants."""
++    roots = _filter_root_events(events)
++    parsed: list[tuple[Any, str, str, Decimal]] = []
++    for ev in roots:
++        raw_ts = ev.get("timestamp") or ev.get("occurred_at")
++        shard_id = ev.get("shard_id")
++        tenant_id = ev.get("tenant_id")
++        if not raw_ts or not shard_id or not tenant_id:
++            continue
++        q_ms = Decimal(str(ev.get("queue_wait_ms", 0.0)))
++        parsed.append((parse_iso_utc(str(raw_ts)), str(shard_id), str(tenant_id), q_ms))
++
++    if not parsed:
++        return {"attribution_count": 0, "attributions": []}
++
++    t0 = min(item[0] for item in parsed)
++    by_shard_win: dict[str, dict[int, list[tuple[str, Decimal]]]] = {}
++    for ts, shard_id, tenant_id, q_ms in parsed:
++        w_idx = int((ts - t0).total_seconds() // window_seconds)
++        by_shard_win.setdefault(shard_id, {}).setdefault(w_idx, []).append((tenant_id, q_ms))
++
++    attributions: list[dict[str, Any]] = []
++    for shard_id in sorted(by_shard_win.keys()):
++        win_map = by_shard_win[shard_id]
++        all_win_p95s = [decimal_p95([q for _, q in rows]) for rows in win_map.values() if rows]
++        baseline_q = _baseline_queue_p95(all_win_p95s)
++
++        culprit_acc: dict[str, dict[str, Any]] = {}
++        for w_idx in sorted(win_map.keys()):
++            rows = win_map[w_idx]
++            total = len(rows)
++            if total < min_shard_requests:
++                continue
++
++            counts: dict[str, int] = {}
++            for tid, _ in rows:
++                counts[tid] = counts.get(tid, 0) + 1
++            top_tid, top_count = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
++            share = Decimal(top_count) / Decimal(total)
++            if share < share_threshold:
++                continue
++
++            victim_queues = [q for tid, q in rows if tid != top_tid]
++            if not victim_queues:
++                continue
++            victim_p95 = decimal_p95(victim_queues)
++            inflation = (victim_p95 - baseline_q).quantize(Q_2, rounding=ROUND_HALF_EVEN)
++            if inflation < queue_inflation_ms:
++                continue
++
++            entry = culprit_acc.setdefault(
++                top_tid,
++                {
++                    "culprit_reqs": 0,
++                    "shard_reqs": 0,
++                    "peak_victim_p95": Decimal("0.00"),
++                    "victims": set(),
++                    "windows": [],
++                },
++            )
++            entry["culprit_reqs"] += top_count
++            entry["shard_reqs"] += total
++            if victim_p95 > entry["peak_victim_p95"]:
++                entry["peak_victim_p95"] = victim_p95
++            for tid, _ in rows:
++                if tid != top_tid:
++                    entry["victims"].add(tid)
++            entry["windows"].append(w_idx)
++
++        for culprit_tid in sorted(culprit_acc.keys()):
++            entry = culprit_acc[culprit_tid]
++            agg_share = (
++                Decimal(entry["culprit_reqs"]) / Decimal(entry["shard_reqs"])
++            ).quantize(Q_4, rounding=ROUND_HALF_EVEN)
++            peak_p95 = entry["peak_victim_p95"].quantize(Q_2, rounding=ROUND_HALF_EVEN)
++            delta = (peak_p95 - baseline_q).quantize(Q_2, rounding=ROUND_HALF_EVEN)
++            attributions.append(
++                {
++                    "shard_id": shard_id,
++                    "culprit_tenant_id": culprit_tid,
++                    "contention_share": f"{agg_share:.4f}",
++                    "baseline_queue_p95_ms": f"{baseline_q:.2f}",
++                    "peak_victim_queue_p95_ms": f"{peak_p95:.2f}",
++                    "latency_inflation_ms": f"{delta:.2f}",
++                    "victim_tenants": sorted(entry["victims"]),
++                    "episode_windows": sorted(entry["windows"]),
++                }
++            )
++
++    return {
++        "attribution_count": len(attributions),
++        "attributions": attributions,
++    }
+diff --git a/environment/app/slo_budget.py b/environment/app/slo_budget.py
+index 8e6c88c..29911c6 100644
+--- a/environment/app/slo_budget.py
++++ b/environment/app/slo_budget.py
+@@ -1,12 +1,36 @@
+ # SPDX-License-Identifier: MIT
+-"""Exact Decimal SLO error-budget calculator and VirtualClock alert engine (M3/M4 target)."""
++"""Exact Decimal SLO error-budget calculator and VirtualClock alert engine."""
+ 
+ from __future__ import annotations
+ 
++import math
+ from collections.abc import Iterable, Sequence
+-from decimal import Decimal
++from datetime import timedelta
++from decimal import ROUND_HALF_EVEN, Decimal
+ from typing import Any
+ 
++from app.clock import parse_iso_utc
++
++Q_2 = Decimal("0.01")
++Q_4 = Decimal("0.0001")
++Q_6 = Decimal("0.000001")
++
++
++def decimal_p95(values: Sequence[Decimal | float | int | str]) -> Decimal:
++    """Compute exact Decimal p95 latency quantized to 2 decimal places."""
++    if not values:
++        return Decimal("0.00")
++    ordered = sorted(Decimal(str(v)) for v in values)
++    idx = min(len(ordered) - 1, max(0, math.ceil(0.95 * len(ordered)) - 1))
++    return ordered[idx].quantize(Q_2, rounding=ROUND_HALF_EVEN)
++
++
++def _mean_and_stdev(values: Sequence[Decimal]) -> tuple[Decimal, Decimal]:
++    n = Decimal(len(values))
++    mean = sum(values, Decimal("0")) / n
++    variance = sum((v - mean) ** 2 for v in values) / n
++    return mean, Decimal(str(math.sqrt(float(variance))))
++
+ 
+ def compute_tenant_slo_budget(
+     tenant_id: str,
+@@ -16,8 +40,81 @@ def compute_tenant_slo_budget(
+     error_requests: int,
+     latencies_ms: Sequence[Decimal | float | int | str],
+ ) -> dict[str, Any]:
+-    """Compute exact Decimal per-tenant SLO error budget and burn rate (implement in M3)."""
+-    raise NotImplementedError("M3 compute_tenant_slo_budget is not implemented in M1 baseline")
++    """Compute exact Decimal ROUND_HALF_EVEN per-tenant SLO error budget and burn rate."""
++    slo_target = (Decimal(slo_availability_bps) / Decimal(10000)).quantize(Q_4, ROUND_HALF_EVEN)
++    error_budget = (Decimal("1") - slo_target).quantize(Q_4, ROUND_HALF_EVEN)
++    p95_val = decimal_p95(latencies_ms)
++    p95_breached = p95_val > Decimal(slo_p95_ms)
++
++    if total_requests <= 0:
++        return {
++            "tenant_id": tenant_id,
++            "slo_target": f"{slo_target:.4f}",
++            "error_budget_fraction": f"{error_budget:.4f}",
++            "actual_error_rate": "0.000000",
++            "burn_rate": "0.0000",
++            "budget_consumed_ratio": "0.0000",
++            "budget_remaining_ratio": "1.0000",
++            "p95_latency_ms": f"{p95_val:.2f}",
++            "slo_p95_ms": slo_p95_ms,
++            "p95_breached": p95_breached,
++            "total_requests": 0,
++            "error_requests": 0,
++        }
++
++    raw_err = Decimal(error_requests) / Decimal(total_requests)
++    actual_err = raw_err.quantize(Q_6, rounding=ROUND_HALF_EVEN)
++    raw_burn = (
++        (Decimal("0") if error_requests == 0 else Decimal("9999"))
++        if error_budget <= Decimal("0")
++        else raw_err / error_budget
++    )
++    burn = raw_burn.quantize(Q_4, rounding=ROUND_HALF_EVEN)
++    consumed = min(Decimal("1"), raw_burn).quantize(Q_4, rounding=ROUND_HALF_EVEN)
++    remaining = max(Decimal("0"), Decimal("1") - raw_burn).quantize(Q_4, rounding=ROUND_HALF_EVEN)
++    return {
++        "tenant_id": tenant_id,
++        "slo_target": f"{slo_target:.4f}",
++        "error_budget_fraction": f"{error_budget:.4f}",
++        "actual_error_rate": f"{actual_err:.6f}",
++        "burn_rate": f"{burn:.4f}",
++        "budget_consumed_ratio": f"{consumed:.4f}",
++        "budget_remaining_ratio": f"{remaining:.4f}",
++        "p95_latency_ms": f"{p95_val:.2f}",
++        "slo_p95_ms": slo_p95_ms,
++        "p95_breached": p95_breached,
++        "total_requests": total_requests,
++        "error_requests": error_requests,
++    }
++
++
++def _normalize_root_events(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
++    raw = list(events)
++    if any("stage" in ev for ev in raw):
++        roots = [ev for ev in raw if ev.get("stage") == "gateway_ingress"]
++        return roots if roots else raw
++    return raw
++
++
++def _is_error_event(ev: dict[str, Any]) -> bool:
++    code = ev.get("status_code")
++    if code is not None and int(code) >= 500:
++        return True
++    return str(ev.get("status", "ok")).lower() == "error"
++
++
++def _alert(
++    kind: str, sev: str, idx: int, start: str, obs: str, lim: str, msg: str
++) -> dict[str, Any]:
++    return {
++        "alert_type": kind,
++        "severity": sev,
++        "window_index": idx,
++        "window_start": start,
++        "observed_value": obs,
++        "threshold": lim,
++        "details": msg,
++    }
+ 
+ 
+ def evaluate_slo_windows(
+@@ -31,5 +128,116 @@ def evaluate_slo_windows(
+     drift_sigma: Decimal = Decimal("3.0"),
+     min_baseline_windows: int = 6,
+ ) -> dict[str, Any]:
+-    """Evaluate VirtualClock tumbling SLO windows for burn-rate and silent drift (M4)."""
+-    raise NotImplementedError("M4 evaluate_slo_windows is not implemented in M1 baseline")
++    """Evaluate VirtualClock tumbling SLO windows for burn-rate and silent drift."""
++    parsed = [
++        (
++            parse_iso_utc(str(ev.get("timestamp") or ev.get("occurred_at"))),
++            Decimal(str(ev.get("latency_ms", ev.get("duration_ms", 0.0)))),
++            _is_error_event(ev),
++        )
++        for ev in _normalize_root_events(events)
++        if ev.get("timestamp") or ev.get("occurred_at")
++    ]
++    if not parsed:
++        return {"window_count": 0, "windows": [], "alerts": [], "alert_count": 0}
++
++    t0 = min(item[0] for item in parsed)
++    buckets: dict[int, list[tuple[Decimal, bool]]] = {}
++    for ts, lat, is_err in parsed:
++        w_key = int((ts - t0).total_seconds() // window_seconds)
++        buckets.setdefault(w_key, []).append((lat, is_err))
++
++    err_budget = max(
++        Decimal("0.0001"), Decimal("1") - Decimal(slo_availability_bps) / Decimal(10000)
++    )
++    windows_out: list[dict[str, Any]] = []
++    alerts: list[dict[str, Any]] = []
++    healthy_p95s: list[Decimal] = []
++    healthy_errs: list[Decimal] = []
++    prev_total, prev_errors, prev_burn = 0, 0, Decimal("0")
++
++    for w_idx in range(max(buckets.keys()) + 1):
++        items = buckets.get(w_idx, [])
++        w_start = (t0 + timedelta(seconds=w_idx * window_seconds)).isoformat()
++        total, errors = len(items), sum(1 for _, e in items if e)
++        budget = compute_tenant_slo_budget(
++            "aggregate", slo_availability_bps, slo_p95_ms, total, errors, [x[0] for x in items]
++        )
++        burn = Decimal(budget["burn_rate"])
++        p95 = Decimal(budget["p95_latency_ms"])
++        err_rate = Decimal(budget["actual_error_rate"])
++        windows_out.append(
++            {
++                "window_index": w_idx,
++                "window_start": w_start,
++                "total_requests": total,
++                "error_requests": errors,
++                "actual_error_rate": budget["actual_error_rate"],
++                "burn_rate": budget["burn_rate"],
++                "p95_latency_ms": budget["p95_latency_ms"],
++            }
++        )
++        if total == 0:
++            prev_total, prev_errors, prev_burn = 0, 0, Decimal("0")
++            continue
++
++        window_alerted = False
++        if burn >= fast_burn_threshold:
++            window_alerted = True
++            msg = f"fast error-budget burn {burn:.4f}x >= {fast_burn_threshold:.4f}x"
++            alerts.append(
++                _alert(
++                    "fast_burn_critical", "critical", w_idx, w_start,
++                    f"{burn:.4f}", f"{fast_burn_threshold:.4f}", msg,
++                )
++            )
++        elif burn >= slow_burn_threshold:
++            comb_burn = (Decimal(prev_errors + errors) / Decimal(prev_total + total)) / err_budget
++            if prev_burn >= slow_burn_threshold or comb_burn >= slow_burn_threshold:
++                window_alerted = True
++                msg = f"sustained burn {burn:.4f}x (2-window {comb_burn:.4f}x)"
++                alerts.append(
++                    _alert(
++                        "slow_burn_warning", "warning", w_idx, w_start,
++                        f"{burn:.4f}", f"{slow_burn_threshold:.4f}", msg,
++                    )
++                )
++
++        if len(healthy_p95s) >= min_baseline_windows:
++            lat_mean, lat_sd = _mean_and_stdev(healthy_p95s)
++            lat_lim = lat_mean + drift_sigma * max(lat_sd, Decimal("5.0"))
++            if p95 > lat_lim and p95 > max(Decimal(slo_p95_ms), lat_mean * Decimal("1.5")):
++                window_alerted = True
++                lim_s = f"{lat_lim.quantize(Q_2, rounding=ROUND_HALF_EVEN):.2f}"
++                msg = f"p95 {p95:.2f}ms drifted > {drift_sigma} sigma above baseline"
++                alerts.append(
++                    _alert(
++                        "silent_latency_drift", "warning", w_idx, w_start,
++                        f"{p95:.2f}", lim_s, msg,
++                    )
++                )
++
++            err_mean, err_sd = _mean_and_stdev(healthy_errs)
++            err_lim = err_mean + drift_sigma * max(err_sd, Decimal("0.002"))
++            if err_rate > err_lim and err_rate >= Decimal("0.01"):
++                window_alerted = True
++                lim_s = f"{err_lim.quantize(Q_6, rounding=ROUND_HALF_EVEN):.6f}"
++                msg = f"error rate {err_rate:.6f} drifted > {drift_sigma} sigma"
++                alerts.append(
++                    _alert(
++                        "silent_error_drift", "warning", w_idx, w_start,
++                        f"{err_rate:.6f}", lim_s, msg,
++                    )
++                )
++
++        if not window_alerted:
++            healthy_p95s.append(p95)
++            healthy_errs.append(err_rate)
++        prev_total, prev_errors, prev_burn = total, errors, burn
++
++    return {
++        "window_count": len(windows_out),
++        "windows": windows_out,
++        "alerts": alerts,
++        "alert_count": len(alerts),
++    }
+diff --git a/environment/app/tenant_api.py b/environment/app/tenant_api.py
+index 5eeb3e8..ec31030 100644
+--- a/environment/app/tenant_api.py
++++ b/environment/app/tenant_api.py
+@@ -18,7 +18,7 @@ from app.models import (
+     TenantSummaryResponse,
+ )
+ from app.slo_budget import compute_tenant_slo_budget
+-from app.trace_middleware import TraceMiddleware
++from app.trace_middleware import TraceMiddleware, format_traceparent
+ from app.workload_engine import WorkloadEngine
+ 
+ 
+@@ -61,12 +61,45 @@ class TenantServicePipeline:
+         fault_mode: str | None = None,
+     ) -> tuple[TenantExecuteResponse, str | None]:
+         extra_db_ms, inject_db_error = parse_fault_header(fault_mode)
+-        result = self.engine.execute(
+-            req,
+-            extra_db_ms=extra_db_ms,
+-            inject_db_error=inject_db_error,
+-        )
+-        return result.response, None
++        result = self.engine.execute(req, extra_db_ms=extra_db_ms, inject_db_error=inject_db_error)
++        resp, out_tp = result.response, None
++
++        if self.tracer.enabled:
++            ctx = self.tracer.start_request_trace(req.tenant_id, incoming_traceparent)
++            ts_iso = req.occurred_at.isoformat() if req.occurred_at else self.clock.now_iso()
++            attrs: dict[str, Any] = {
++                "request_id": req.request_id,
++                "method": req.method,
++                "actor_email": req.actor_email,
++                "client_ip": req.client_ip,
++                "authorization": req.auth_header,
++                "x-tenant-api-key": req.api_key_header,
++            }
++            if req.error_detail:
++                attrs["error_detail"] = req.error_detail
++            self.tracer.emit_request_spans(
++                ctx,
++                timestamp_iso=ts_iso,
++                shard_id=resp.shard_id,
++                tier=resp.tier,
++                route=resp.route,
++                status_code=resp.status_code,
++                latency_ms=resp.latency_ms,
++                queue_wait_ms=resp.queue_wait_ms,
++                db_duration_ms=resp.db_duration_ms,
++                raw_attributes=attrs,
++                error_code=result.error_code,
++            )
++            resp = resp.model_copy(
++                update={"trace_id": ctx.trace_id, "trace_isolated": ctx.trace_isolated}
++            )
++            out_tp = format_traceparent(ctx.trace_id, ctx.root_span_id)
++
++        if self.metrics.enabled:
++            self.metrics.observe_request(
++                resp.tier, resp.route, resp.status_code, resp.latency_ms / 1000.0
++            )
++        return resp, out_tp
+ 
+     def get_tenant_summary(self, tenant_id: str) -> TenantSummaryResponse | None:
+         tenant = self.engine.fetch_tenant(tenant_id)
+@@ -117,12 +150,7 @@ class TenantServicePipeline:
+         for tid, tier, shard_id, avail_bps, p95_ms in tenants:
+             tot, err, lats = per_tenant.get(str(tid), (0, 0, []))
+             status = compute_tenant_slo_budget(
+-                str(tid),
+-                int(avail_bps),
+-                int(p95_ms),
+-                tot,
+-                err,
+-                lats,
++                str(tid), int(avail_bps), int(p95_ms), tot, err, lats
+             )
+             status["tier"] = str(tier)
+             status["shard_id"] = str(shard_id)
+@@ -143,12 +171,7 @@ def create_app(
+     service_clock = clock or VirtualClock()
+     service_tracer = tracer or TraceMiddleware(trace_path=trace_path)
+     service_metrics = metrics or MetricsGuard()
+-    pipeline = TenantServicePipeline(
+-        db=service_db,
+-        clock=service_clock,
+-        tracer=service_tracer,
+-        metrics=service_metrics,
+-    )
++    pipeline = TenantServicePipeline(service_db, service_clock, service_tracer, service_metrics)
+ 
+     api = FastAPI(title="SaaS Multi-Tenant SLO API", version="1.0.0")
+     api.state.db = service_db
+@@ -159,11 +182,7 @@ def create_app(
+ 
+     @api.get("/v1/health")
+     def health() -> dict[str, Any]:
+-        return {
+-            "status": "ok",
+-            "service": "saas-tenant-api",
+-            "clock_iso": service_clock.now_iso(),
+-        }
++        return {"status": "ok", "service": "saas-tenant-api", "clock_iso": service_clock.now_iso()}
+ 
+     @api.post("/v1/requests/execute", response_model=TenantExecuteResponse)
+     def execute_request(
+@@ -174,9 +193,7 @@ def create_app(
+     ) -> TenantExecuteResponse:
+         try:
+             result, out_tp = pipeline.execute_request(
+-                req,
+-                incoming_traceparent=traceparent,
+-                fault_mode=x_tenant_fault_mode,
++                req, incoming_traceparent=traceparent, fault_mode=x_tenant_fault_mode
+             )
+         except KeyError as exc:
+             raise HTTPException(status_code=404, detail=str(exc)) from exc
+diff --git a/environment/app/trace_middleware.py b/environment/app/trace_middleware.py
+index 9936932..fb69d56 100644
+--- a/environment/app/trace_middleware.py
++++ b/environment/app/trace_middleware.py
+@@ -1,12 +1,16 @@
+ # SPDX-License-Identifier: MIT
+-"""Tenant-isolated W3C traceparent middleware and JSONL span emitter (M2 target)."""
++"""Tenant-isolated W3C traceparent middleware and 4-stage JSONL span emitter."""
+ 
+ from __future__ import annotations
+ 
++import json
+ import os
++import re
+ from dataclasses import dataclass
+ from pathlib import Path
+-from typing import Any
++from typing import Any, TextIO
++
++from app.log_scrubber import scrub_mapping
+ 
+ REQUIRED_STAGES: tuple[str, ...] = (
+     "gateway_ingress",
+@@ -15,6 +19,10 @@ REQUIRED_STAGES: tuple[str, ...] = (
+     "response_emit",
+ )
+ 
++_TRACEPARENT_RE = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
++_ZERO_TRACE = "0" * 32
++_ZERO_SPAN = "0" * 16
++
+ 
+ @dataclass
+ class TraceContext:
+@@ -26,27 +34,83 @@ class TraceContext:
+ 
+ 
+ def parse_traceparent(header: str | None) -> tuple[str, str] | None:
+-    """Parse W3C traceparent header (implement in M2)."""
+-    raise NotImplementedError("M2 parse_traceparent is not implemented in M1 baseline")
++    """Strictly parse W3C traceparent header, rejecting malformed or all-zero IDs."""
++    if not header:
++        return None
++    match = _TRACEPARENT_RE.match(header.strip())
++    if not match:
++        return None
++    trace_id, span_id, _ = match.groups()
++    if trace_id == _ZERO_TRACE or span_id == _ZERO_SPAN:
++        return None
++    return trace_id, span_id
+ 
+ 
+ def format_traceparent(trace_id: str, span_id: str, flags: str = "01") -> str:
+-    """Format W3C traceparent header (implement in M2)."""
+-    raise NotImplementedError("M2 format_traceparent is not implemented in M1 baseline")
++    """Format a valid W3C traceparent header string."""
++    return f"00-{trace_id}-{span_id}-{flags}"
++
++
++def _new_trace_id() -> str:
++    return os.urandom(16).hex()
++
++
++def _new_span_id() -> str:
++    return os.urandom(8).hex()
+ 
+ 
+ class TraceMiddleware:
+-    """Uninstrumented M1 placeholder for tenant-scoped W3C tracing."""
++    """Enforces tenant-scoped trace isolation and emits 4 linked JSONL spans per request."""
+ 
+     def __init__(self, trace_path: str | Path | None = None) -> None:
+         raw = trace_path or os.environ.get("SAAS_TRACE_JSONL_PATH", "/tmp/saas_spans.jsonl")
+         self.trace_path = Path(raw)
+-        self.enabled = False
++        self.enabled = True
++        self._trace_owners: dict[str, str] = {}
++        self._fh: TextIO | None = None
++
++    def _ensure_fh(self) -> TextIO:
++        if self._fh is None or self._fh.closed:
++            self.trace_path.parent.mkdir(parents=True, exist_ok=True)
++            self._fh = self.trace_path.open("a", encoding="utf-8", buffering=16384)
++        return self._fh
+ 
+     def start_request_trace(
+         self, tenant_id: str, incoming_traceparent: str | None = None
+     ) -> TraceContext:
+-        raise NotImplementedError("M2 TraceMiddleware is not implemented in M1 baseline")
++        parsed = parse_traceparent(incoming_traceparent)
++        root_span_id = _new_span_id()
++        if parsed is not None:
++            inc_trace_id, inc_parent_id = parsed
++            owner = self._trace_owners.get(inc_trace_id)
++            if owner is not None and owner != tenant_id:
++                fresh_tid = _new_trace_id()
++                self._trace_owners[fresh_tid] = tenant_id
++                return TraceContext(
++                    trace_id=fresh_tid,
++                    root_span_id=root_span_id,
++                    parent_span_id=None,
++                    tenant_id=tenant_id,
++                    trace_isolated=True,
++                )
++            self._trace_owners[inc_trace_id] = tenant_id
++            return TraceContext(
++                trace_id=inc_trace_id,
++                root_span_id=root_span_id,
++                parent_span_id=inc_parent_id,
++                tenant_id=tenant_id,
++                trace_isolated=False,
++            )
++
++        fresh_tid = _new_trace_id()
++        self._trace_owners[fresh_tid] = tenant_id
++        return TraceContext(
++            trace_id=fresh_tid,
++            root_span_id=root_span_id,
++            parent_span_id=None,
++            tenant_id=tenant_id,
++            trace_isolated=False,
++        )
+ 
+     def emit_request_spans(
+         self,
+@@ -63,10 +127,117 @@ class TraceMiddleware:
+         raw_attributes: dict[str, Any],
+         error_code: str | None = None,
+     ) -> list[dict[str, Any]]:
+-        raise NotImplementedError("M2 span emission is not implemented in M1 baseline")
++        scrubbed_attrs = scrub_mapping(raw_attributes)
++        auth_span_id = _new_span_id()
++        db_span_id = _new_span_id()
++        emit_span_id = _new_span_id()
++
++        is_err = status_code >= 500 or error_code == "db_error"
++        db_status = "error" if is_err else "ok"
++        auth_ms = round(max(0.5, min(2.0, latency_ms * 0.04)), 2)
++        emit_ms = round(max(0.5, latency_ms - db_duration_ms - queue_wait_ms - auth_ms), 2)
++
++        db_attrs = dict(scrubbed_attrs)
++        if error_code:
++            db_attrs["error_code"] = error_code
++
++        spans: list[dict[str, Any]] = [
++            {
++                "timestamp": timestamp_iso,
++                "trace_id": ctx.trace_id,
++                "span_id": ctx.root_span_id,
++                "parent_span_id": ctx.parent_span_id,
++                "tenant_id": ctx.tenant_id,
++                "shard_id": shard_id,
++                "tier": tier,
++                "route": route,
++                "stage": "gateway_ingress",
++                "status": "error" if is_err else "ok",
++                "duration_ms": round(latency_ms, 2),
++                "queue_wait_ms": round(queue_wait_ms, 2),
++                "db_duration_ms": round(db_duration_ms, 2),
++                "status_code": status_code,
++                "trace_isolated": ctx.trace_isolated,
++                "attributes": scrubbed_attrs,
++            },
++            {
++                "timestamp": timestamp_iso,
++                "trace_id": ctx.trace_id,
++                "span_id": auth_span_id,
++                "parent_span_id": ctx.root_span_id,
++                "tenant_id": ctx.tenant_id,
++                "shard_id": shard_id,
++                "tier": tier,
++                "route": route,
++                "stage": "tenant_auth",
++                "status": "ok",
++                "duration_ms": auth_ms,
++                "queue_wait_ms": 0.0,
++                "db_duration_ms": 0.0,
++                "status_code": status_code,
++                "trace_isolated": ctx.trace_isolated,
++                "attributes": scrubbed_attrs,
++            },
++            {
++                "timestamp": timestamp_iso,
++                "trace_id": ctx.trace_id,
++                "span_id": db_span_id,
++                "parent_span_id": auth_span_id,
++                "tenant_id": ctx.tenant_id,
++                "shard_id": shard_id,
++                "tier": tier,
++                "route": route,
++                "stage": "db_workload",
++                "status": db_status,
++                "duration_ms": round(db_duration_ms + queue_wait_ms, 2),
++                "queue_wait_ms": round(queue_wait_ms, 2),
++                "db_duration_ms": round(db_duration_ms, 2),
++                "status_code": status_code,
++                "trace_isolated": ctx.trace_isolated,
++                "attributes": db_attrs,
++            },
++            {
++                "timestamp": timestamp_iso,
++                "trace_id": ctx.trace_id,
++                "span_id": emit_span_id,
++                "parent_span_id": ctx.root_span_id,
++                "tenant_id": ctx.tenant_id,
++                "shard_id": shard_id,
++                "tier": tier,
++                "route": route,
++                "stage": "response_emit",
++                "status": "error" if is_err else "ok",
++                "duration_ms": emit_ms,
++                "queue_wait_ms": 0.0,
++                "db_duration_ms": 0.0,
++                "status_code": status_code,
++                "trace_isolated": ctx.trace_isolated,
++                "attributes": scrubbed_attrs,
++            },
++        ]
++
++        fh = self._ensure_fh()
++        fh.write(
++            "\n".join(json.dumps(s, separators=(",", ":")) for s in spans) + "\n"
++        )
++        return spans
+ 
+     def query_tenant_spans(self, tenant_id: str) -> list[dict[str, Any]]:
+-        raise NotImplementedError("M2 tenant trace query is not implemented in M1 baseline")
++        if self._fh is not None and not self._fh.closed:
++            self._fh.flush()
++        if not self.trace_path.is_file():
++            return []
++        matched: list[dict[str, Any]] = []
++        for raw in self.trace_path.read_text(encoding="utf-8").splitlines():
++            if not raw.strip():
++                continue
++            item = json.loads(raw)
++            if item.get("tenant_id") == tenant_id:
++                matched.append(item)
++        return matched
+ 
+     def close(self) -> None:
+-        return None
++        if self._fh is not None and not self._fh.closed:
++            self._fh.flush()
++            self._fh.close()
++            self._fh = None
+diff --git a/environment/tools/slo_cli.py b/environment/tools/slo_cli.py
+index a0bb8cd..c8fc43e 100644
+--- a/environment/tools/slo_cli.py
++++ b/environment/tools/slo_cli.py
+@@ -1,13 +1,78 @@
+ # SPDX-License-Identifier: MIT
+-"""VirtualClock SLO evaluation, noisy-neighbor attribution, and trace triage CLI (M4 target)."""
++"""VirtualClock SLO evaluation, noisy-neighbor attribution, and trace triage CLI."""
+ 
+ from __future__ import annotations
+ 
++import argparse
++import json
++import sys
+ from collections.abc import Sequence
++from decimal import Decimal
++
++from app.neighbor_profiler import attribute_noisy_neighbors
++from app.slo_budget import evaluate_slo_windows
++from tools.trace_triage import load_spans_jsonl, triage_file
++
++
++def _build_parser() -> argparse.ArgumentParser:
++    parser = argparse.ArgumentParser(description="Multi-tenant SaaS SLO and attribution CLI.")
++    sub = parser.add_subparsers(dest="command", required=True)
++
++    ev = sub.add_parser("evaluate", help="Evaluate VirtualClock SLO burn-rate and drift alerts.")
++    ev.add_argument("--spans", required=True)
++    ev.add_argument("--window-seconds", type=int, default=300)
++    ev.add_argument("--slo-bps", type=int, default=9950)
++    ev.add_argument("--slo-p95-ms", type=int, default=200)
++    ev.add_argument("--json", dest="as_json", action="store_true")
++
++    nn = sub.add_parser("neighbors", help="Attribute shared-shard noisy-neighbor latency spikes.")
++    nn.add_argument("--spans", required=True)
++    nn.add_argument("--window-seconds", type=int, default=300)
++    nn.add_argument("--share-threshold", type=str, default="0.45")
++    nn.add_argument("--queue-inflation-ms", type=str, default="50.0")
++    nn.add_argument("--json", dest="as_json", action="store_true")
++
++    tr = sub.add_parser("triage", help="Run tenant-scoped trace triage over JSONL spans.")
++    tr.add_argument("--spans", required=True)
++    tr.add_argument("--tenant", default=None)
++    tr.add_argument("--trace-id", default=None)
++    tr.add_argument("--failing-only", action="store_true")
++    tr.add_argument("--top", type=int, default=None)
++    tr.add_argument("--json", dest="as_json", action="store_true")
++    return parser
+ 
+ 
+ def main(argv: Sequence[str] | None = None) -> int:
+-    raise NotImplementedError("M4 slo_cli is not implemented in M1 baseline")
++    parser = _build_parser()
++    args = parser.parse_args(argv)
++
++    if args.command == "evaluate":
++        events = load_spans_jsonl(args.spans)
++        result = evaluate_slo_windows(
++            events,
++            window_seconds=args.window_seconds,
++            slo_availability_bps=args.slo_bps,
++            slo_p95_ms=args.slo_p95_ms,
++        )
++    elif args.command == "neighbors":
++        events = load_spans_jsonl(args.spans)
++        result = attribute_noisy_neighbors(
++            events,
++            window_seconds=args.window_seconds,
++            share_threshold=Decimal(args.share_threshold),
++            queue_inflation_ms=Decimal(args.queue_inflation_ms),
++        )
++    else:
++        result = triage_file(
++            args.spans,
++            tenant_id=args.tenant,
++            trace_id=args.trace_id,
++            failing_only=args.failing_only,
++            top=args.top,
++        )
++
++    sys.stdout.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
++    return 0
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/environment/tools/trace_triage.py b/environment/tools/trace_triage.py
+index 51aa9d9..55777e4 100644
+--- a/environment/tools/trace_triage.py
++++ b/environment/tools/trace_triage.py
+@@ -1,12 +1,29 @@
+ # SPDX-License-Identifier: MIT
+-"""Tenant-scoped trace triage library and CLI (M4 target)."""
++"""Tenant-scoped trace triage library and CLI."""
+ 
+ from __future__ import annotations
+ 
++import argparse
++import json
++import sys
+ from collections.abc import Sequence
+ from pathlib import Path
+ from typing import Any
+ 
++from app.log_scrubber import scrub_mapping
++from app.trace_middleware import REQUIRED_STAGES
++
++
++def load_spans_jsonl(spans_path: str | Path) -> list[dict[str, Any]]:
++    path = Path(spans_path)
++    if not path.is_file():
++        return []
++    out: list[dict[str, Any]] = []
++    for raw in path.read_text(encoding="utf-8").splitlines():
++        if raw.strip():
++            out.append(json.loads(raw))
++    return out
++
+ 
+ def summarize_trace(
+     spans: Sequence[dict[str, Any]],
+@@ -14,8 +31,80 @@ def summarize_trace(
+     *,
+     expected_tenant_id: str | None = None,
+ ) -> dict[str, Any]:
+-    """Summarize slowest/failing stages and cross-tenant linkage for a trace_id (M4)."""
+-    raise NotImplementedError("M4 summarize_trace is not implemented in M1 baseline")
++    """Summarize slowest/failing stages, parent-child linkage, and tenant isolation."""
++    matched = [s for s in spans if s.get("trace_id") == trace_id]
++    if not matched:
++        return {
++            "trace_id": trace_id,
++            "found": False,
++            "linkage_valid": False,
++            "cross_tenant_leak": False,
++            "tenant_ids": [],
++            "span_count": 0,
++            "missing_stages": list(REQUIRED_STAGES),
++            "orphan_span_ids": [],
++            "slowest_stage": None,
++            "slowest_stage_ms": 0.0,
++            "total_duration_ms": 0.0,
++            "failing_stages": [],
++            "error_codes": [],
++        }
++
++    present_stages = {str(s.get("stage", "")) for s in matched}
++    missing_stages = [st for st in REQUIRED_STAGES if st not in present_stages]
++    span_ids = {str(s.get("span_id", "")) for s in matched}
++
++    orphans: list[str] = []
++    roots = [s for s in matched if s.get("stage") == "gateway_ingress"]
++    for s in matched:
++        stage = str(s.get("stage", ""))
++        parent_id = s.get("parent_span_id")
++        if stage != "gateway_ingress" and (not parent_id or str(parent_id) not in span_ids):
++            orphans.append(str(s.get("span_id", "")))
++
++    tenant_ids = sorted({str(s.get("tenant_id", "")) for s in matched if s.get("tenant_id")})
++    cross_tenant_leak = len(tenant_ids) > 1 or (
++        expected_tenant_id is not None and any(tid != expected_tenant_id for tid in tenant_ids)
++    )
++
++    child_or_all = [s for s in matched if s.get("stage") != "gateway_ingress"] or matched
++    slowest = max(child_or_all, key=lambda s: (float(s.get("duration_ms", 0.0)), str(s["stage"])))
++    total_ms = (
++        max(float(r.get("duration_ms", 0.0)) for r in roots)
++        if roots
++        else sum(float(s.get("duration_ms", 0.0)) for s in matched)
++    )
++
++    failing_stages: list[str] = []
++    error_codes: list[str] = []
++    for s in matched:
++        if str(s.get("status", "ok")).lower() == "error":
++            st_name = str(s.get("stage", ""))
++            if st_name not in failing_stages:
++                failing_stages.append(st_name)
++        attrs = scrub_mapping(s.get("attributes") or {})
++        err_code = attrs.get("error_code")
++        if err_code and str(err_code) not in error_codes:
++            error_codes.append(str(err_code))
++
++    linkage_valid = (
++        len(roots) >= 1 and not missing_stages and not orphans and not cross_tenant_leak
++    )
++    return {
++        "trace_id": trace_id,
++        "found": True,
++        "linkage_valid": linkage_valid,
++        "cross_tenant_leak": cross_tenant_leak,
++        "tenant_ids": tenant_ids,
++        "span_count": len(matched),
++        "missing_stages": missing_stages,
++        "orphan_span_ids": sorted(orphans),
++        "slowest_stage": str(slowest.get("stage")),
++        "slowest_stage_ms": round(float(slowest.get("duration_ms", 0.0)), 2),
++        "total_duration_ms": round(total_ms, 2),
++        "failing_stages": failing_stages,
++        "error_codes": error_codes,
++    }
+ 
+ 
+ def triage_file(
+@@ -26,12 +115,67 @@ def triage_file(
+     failing_only: bool = False,
+     top: int | None = None,
+ ) -> dict[str, Any]:
+-    """Load JSONL spans and triage traces with tenant-isolation auditing (M4)."""
+-    raise NotImplementedError("M4 triage_file is not implemented in M1 baseline")
++    """Triage JSONL span logs with optional tenant filter, failing filter, and top-N limit."""
++    all_spans = load_spans_jsonl(spans_path)
++    if tenant_id is not None:
++        scoped_tids = {
++            str(s.get("trace_id", ""))
++            for s in all_spans
++            if s.get("tenant_id") == tenant_id and s.get("trace_id")
++        }
++    elif trace_id is not None:
++        scoped_tids = {trace_id}
++    else:
++        scoped_tids = {str(s.get("trace_id", "")) for s in all_spans if s.get("trace_id")}
++
++    summaries = [
++        summarize_trace(all_spans, tid, expected_tenant_id=tenant_id)
++        for tid in sorted(scoped_tids)
++    ]
++    leak_count = sum(1 for item in summaries if item["cross_tenant_leak"])
++
++    if failing_only:
++        summaries = [item for item in summaries if item["failing_stages"] or item["error_codes"]]
++
++    summaries.sort(key=lambda item: (-item["total_duration_ms"], item["trace_id"]))
++    total_count = len(summaries)
++    if top is not None and top > 0:
++        summaries = summaries[:top]
++
++    return {
++        "trace_count": total_count,
++        "cross_tenant_leak_count": leak_count,
++        "traces": summaries,
++    }
+ 
+ 
+ def main(argv: Sequence[str] | None = None) -> int:
+-    raise NotImplementedError("M4 trace_triage CLI is not implemented in M1 baseline")
++    parser = argparse.ArgumentParser(description="Tenant-scoped trace triage CLI.")
++    parser.add_argument("--spans", required=True, help="Path to JSONL spans file.")
++    parser.add_argument("--tenant", default=None, help="Filter strictly to tenant_id.")
++    parser.add_argument("--trace-id", default=None, help="Inspect a single trace_id.")
++    parser.add_argument("--failing-only", action="store_true", help="Only show failing traces.")
++    parser.add_argument("--top", type=int, default=None, help="Return top N slowest traces.")
++    parser.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output.")
++    args = parser.parse_args(argv)
++
++    result = triage_file(
++        args.spans,
++        tenant_id=args.tenant,
++        trace_id=args.trace_id,
++        failing_only=args.failing_only,
++        top=args.top,
++    )
++    if args.as_json:
++        sys.stdout.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
++    else:
++        for tr in result["traces"]:
++            sys.stdout.write(
++                f"{tr['trace_id']} total={tr['total_duration_ms']}ms "
++                f"slowest={tr['slowest_stage']}({tr['slowest_stage_ms']}ms) "
++                f"failing={','.join(tr['failing_stages']) or 'none'}\n"
++            )
++    return 0
+ 
+ 
+ if __name__ == "__main__":

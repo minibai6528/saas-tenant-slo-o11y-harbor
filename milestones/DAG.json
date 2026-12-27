@@ -1,0 +1,52 @@
+{
+  "schema_version": "1.0",
+  "task_id": "saas_tenant_slo_o11y_harbor",
+  "description": "Coupled multi-tenant SaaS observability DAG across uninstrumented V1 API and seed=173081 (M1), tenant-isolated W3C traceparent spans and PII/token redaction (M2), bounded Prometheus /metrics and exact Decimal SLO budgets (M3), and VirtualClock burn-rate/drift alerts, noisy-neighbor attribution, triage CLI, parity, and <5% overhead (M4).",
+  "milestones": [
+    {
+      "id": "m1",
+      "title": "Uninstrumented Multi-Tenant SaaS Baseline & Deterministic Seed (173081)",
+      "depends_on": [],
+      "checkpoint_dir": "checkpoints/m1",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "Seed=173081 deterministically populates 35 tenants across 5 shards and 3,800 API requests in PostgreSQL 16",
+        "V1 tenant execution and summary endpoints work deterministically while M2-M4 observability hooks remain unimplemented"
+      ]
+    },
+    {
+      "id": "m2",
+      "title": "Tenant-Isolated W3C Traceparent Propagation & Deterministic PII/Token Redaction",
+      "depends_on": ["m1"],
+      "checkpoint_dir": "checkpoints/m2",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "Every POST /v1/requests/execute emits 4 linked JSONL spans with cross-tenant traceparent rotation and tenant-scoped trace queries",
+        "Zero raw emails, IPv4/IPv6 addresses, Bearer tokens, or tenant API keys appear in spans or error payloads"
+      ]
+    },
+    {
+      "id": "m3",
+      "title": "Bounded-Cardinality Prometheus /metrics & Exact Decimal SLO Error Budgets",
+      "depends_on": ["m1", "m2"],
+      "checkpoint_dir": "checkpoints/m3",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "GET /metrics stays strictly under 350 series across all 3,800 requests and 35 tenants with zero banned high-cardinality labels",
+        "compute_tenant_slo_budget and GET /v1/slo/report use exact Decimal ROUND_HALF_EVEN arithmetic with zero float drift"
+      ]
+    },
+    {
+      "id": "m4",
+      "title": "VirtualClock SLO Alerts, Noisy-Neighbor Attribution, Trace Triage CLI, Parity & <5% Overhead",
+      "depends_on": ["m2", "m3"],
+      "checkpoint_dir": "checkpoints/m4",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "evaluate_slo_windows detects fast/slow burn and >3-sigma silent latency/error drift with 0 false positives and 0 wall-clock calls",
+        "attribute_noisy_neighbors pinpoints shard-02 tenant_007 and shard-04 tenant_019 with 0 false attributions on quiet shards",
+        "tools/trace_triage.py and tools/slo_cli.py pass end-to-end with 100% V1 tenant API parity and <5.0% p95 overhead"
+      ]
+    }
+  ]
+}

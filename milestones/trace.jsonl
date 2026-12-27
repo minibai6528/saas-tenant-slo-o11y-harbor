@@ -1,0 +1,8 @@
+{"timestamp": "2026-12-27T14:38:10Z", "wait_ms": 1240.0, "input_tokens": 3580, "output_tokens": 1840, "milestone_id": "m1", "phase": "scaffold_pg16_schema_and_v1_tenant_api", "status": "ok"}
+{"timestamp": "2026-12-27T14:40:35Z", "wait_ms": 1920.5, "input_tokens": 4120, "output_tokens": 2110, "milestone_id": "m1", "phase": "seed_173081_and_m1_boundary_verify", "status": "ok"}
+{"timestamp": "2026-12-27T14:43:10Z", "wait_ms": 1760.2, "input_tokens": 5190, "output_tokens": 2680, "milestone_id": "m2", "phase": "implement_tenant_isolated_tracing_and_redaction", "status": "ok"}
+{"timestamp": "2026-12-27T14:45:40Z", "wait_ms": 1590.8, "input_tokens": 4640, "output_tokens": 1950, "milestone_id": "m2", "phase": "verify_m2_cross_tenant_isolation_and_zero_pii", "status": "ok"}
+{"timestamp": "2026-12-27T14:48:15Z", "wait_ms": 2310.0, "input_tokens": 5620, "output_tokens": 2740, "milestone_id": "m3", "phase": "implement_bounded_prometheus_and_decimal_slo", "status": "ok"}
+{"timestamp": "2026-12-27T14:50:50Z", "wait_ms": 2840.4, "input_tokens": 4980, "output_tokens": 2090, "milestone_id": "m3", "phase": "verify_m3_3800_requests_under_350_series", "status": "ok"}
+{"timestamp": "2026-12-27T14:53:25Z", "wait_ms": 2590.7, "input_tokens": 6210, "output_tokens": 3180, "milestone_id": "m4", "phase": "implement_virtual_clock_alerts_neighbors_and_cli", "status": "ok"}
+{"timestamp": "2026-12-27T14:56:10Z", "wait_ms": 2740.3, "input_tokens": 5490, "output_tokens": 2410, "milestone_id": "m4", "phase": "verify_m4_parity_overhead_and_full_suite", "status": "ok"}
