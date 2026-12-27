@@ -87,7 +87,7 @@ def test_m3_exact_decimal_slo_error_budgets_and_report(seeded_db: Any, tmp_path:
         slo_p95_ms=120,
         total_requests=1000,
         error_requests=3,
-        latencies_ms=[Decimal("40.00")] * 95 + [Decimal("125.50")] * 5,
+        latencies_ms=[Decimal("40.00")] * 94 + [Decimal("125.50")] * 6,
     )
     assert b1["slo_target"] == "0.9990"
     assert b1["error_budget_fraction"] == "0.0010"
