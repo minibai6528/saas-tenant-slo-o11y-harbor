@@ -164,7 +164,7 @@ def test_m2_deterministic_pii_and_token_redaction(seeded_db: Any, tmp_path: Path
 
     raw_line = (
         "auth failed for ops@tenant005.example.test from 203.0.113.88 / 2001:db8:1730::99 "
-        "with Bearer tnt_tok_0123456789abcdef01234567 and saas_key_fedcba9876543210fedcba98 "
+        "with Bearer opaque_jwt_9988776655443322 and saas_key_fedcba9876543210fedcba98 "
         "at 2026-05-01T12:34:56+00:00"
     )
     scrubbed = scrub_text(raw_line)

@@ -101,3 +101,11 @@ def test_m4_noisy_neighbor_latency_attribution(seeded_db: Any) -> None:
     assert attr["culprit_tenant_id"] == "tenant_013"
     assert attr["episode_windows"] == [3, 4]
     assert Decimal(attr["contention_share"]) == Decimal("0.6000")
+
+    # High traffic share WITHOUT victim queue inflation must yield 0 false attributions.
+    benign_busy = [
+        {**ev, "queue_wait_ms": 6.0, "duration_ms": 30.0}
+        for ev in custom_stream
+    ]
+    benign_rep = attribute_noisy_neighbors(benign_busy)
+    assert benign_rep["attribution_count"] == 0
