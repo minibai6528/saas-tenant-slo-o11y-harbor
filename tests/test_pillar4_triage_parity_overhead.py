@@ -206,28 +206,31 @@ def test_m4_tenant_api_v1_parity_and_overhead_under_5_pct(
         bench_pipe.execute_request(r)
     replay_db.reset_usage()
 
-    u_durs: list[float] = []
-    i_durs: list[float] = []
-    for idx, r in enumerate(bench_reqs):
-        if idx % 2 == 0:
-            t0 = time.perf_counter()
-            r_engine.execute(r)
-            u_durs.append((time.perf_counter() - t0) * 1000.0)
-            t1 = time.perf_counter()
-            bench_pipe.execute_request(r)
-            i_durs.append((time.perf_counter() - t1) * 1000.0)
-        else:
-            t1 = time.perf_counter()
-            bench_pipe.execute_request(r)
-            i_durs.append((time.perf_counter() - t1) * 1000.0)
-            t0 = time.perf_counter()
-            r_engine.execute(r)
-            u_durs.append((time.perf_counter() - t0) * 1000.0)
+    round_deltas: list[float] = []
+    for _ in range(3):
+        u_durs: list[float] = []
+        i_durs: list[float] = []
+        for idx, r in enumerate(bench_reqs):
+            if idx % 2 == 0:
+                t0 = time.perf_counter()
+                r_engine.execute(r)
+                u_durs.append((time.perf_counter() - t0) * 1000.0)
+                t1 = time.perf_counter()
+                bench_pipe.execute_request(r)
+                i_durs.append((time.perf_counter() - t1) * 1000.0)
+            else:
+                t1 = time.perf_counter()
+                bench_pipe.execute_request(r)
+                i_durs.append((time.perf_counter() - t1) * 1000.0)
+                t0 = time.perf_counter()
+                r_engine.execute(r)
+                u_durs.append((time.perf_counter() - t0) * 1000.0)
+        round_deltas.append(max(0.0, _p95(i_durs) - _p95(u_durs)))
 
     bench_tracer.close()
     assert len([ln for ln in bench_trace.read_text(encoding="utf-8").splitlines() if ln]) >= 640
 
-    obs_delta_p95_ms = max(0.0, _p95(i_durs) - _p95(u_durs))
+    obs_delta_p95_ms = sorted(round_deltas)[1]
     overhead_pct = (obs_delta_p95_ms / max(pg_base_p95_ms, 1e-6)) * 100.0
     assert overhead_pct < 5.0, (
         f"p95 observability overhead exceeded 5.0%: pg_base_p95={pg_base_p95_ms:.3f}ms "

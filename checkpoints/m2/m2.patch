@@ -109,7 +109,7 @@ index cb91e64..826875a 100644
 +        out[k_str] = _scrub_value(val, key_name=k_str)
 +    return out
 diff --git a/environment/app/tenant_api.py b/environment/app/tenant_api.py
-index 5eeb3e8..ec31030 100644
+index 5eeb3e8..40970d0 100644
 --- a/environment/app/tenant_api.py
 +++ b/environment/app/tenant_api.py
 @@ -18,7 +18,7 @@ from app.models import (
@@ -121,7 +121,7 @@ index 5eeb3e8..ec31030 100644
  from app.workload_engine import WorkloadEngine
  
  
-@@ -61,12 +61,45 @@ class TenantServicePipeline:
+@@ -61,12 +61,44 @@ class TenantServicePipeline:
          fault_mode: str | None = None,
      ) -> tuple[TenantExecuteResponse, str | None]:
          extra_db_ms, inject_db_error = parse_fault_header(fault_mode)
@@ -160,9 +160,8 @@ index 5eeb3e8..ec31030 100644
 +                raw_attributes=attrs,
 +                error_code=result.error_code,
 +            )
-+            resp = resp.model_copy(
-+                update={"trace_id": ctx.trace_id, "trace_isolated": ctx.trace_isolated}
-+            )
++            resp.trace_id = ctx.trace_id
++            resp.trace_isolated = ctx.trace_isolated
 +            out_tp = format_traceparent(ctx.trace_id, ctx.root_span_id)
 +
 +        if self.metrics.enabled:
@@ -173,7 +172,7 @@ index 5eeb3e8..ec31030 100644
  
      def get_tenant_summary(self, tenant_id: str) -> TenantSummaryResponse | None:
          tenant = self.engine.fetch_tenant(tenant_id)
-@@ -117,12 +150,7 @@ class TenantServicePipeline:
+@@ -117,12 +149,7 @@ class TenantServicePipeline:
          for tid, tier, shard_id, avail_bps, p95_ms in tenants:
              tot, err, lats = per_tenant.get(str(tid), (0, 0, []))
              status = compute_tenant_slo_budget(
@@ -187,7 +186,7 @@ index 5eeb3e8..ec31030 100644
              )
              status["tier"] = str(tier)
              status["shard_id"] = str(shard_id)
-@@ -143,12 +171,7 @@ def create_app(
+@@ -143,12 +170,7 @@ def create_app(
      service_clock = clock or VirtualClock()
      service_tracer = tracer or TraceMiddleware(trace_path=trace_path)
      service_metrics = metrics or MetricsGuard()
@@ -201,7 +200,7 @@ index 5eeb3e8..ec31030 100644
  
      api = FastAPI(title="SaaS Multi-Tenant SLO API", version="1.0.0")
      api.state.db = service_db
-@@ -159,11 +182,7 @@ def create_app(
+@@ -159,11 +181,7 @@ def create_app(
  
      @api.get("/v1/health")
      def health() -> dict[str, Any]:
@@ -214,7 +213,7 @@ index 5eeb3e8..ec31030 100644
  
      @api.post("/v1/requests/execute", response_model=TenantExecuteResponse)
      def execute_request(
-@@ -174,9 +193,7 @@ def create_app(
+@@ -174,9 +192,7 @@ def create_app(
      ) -> TenantExecuteResponse:
          try:
              result, out_tp = pipeline.execute_request(
@@ -226,7 +225,7 @@ index 5eeb3e8..ec31030 100644
          except KeyError as exc:
              raise HTTPException(status_code=404, detail=str(exc)) from exc
 diff --git a/environment/app/trace_middleware.py b/environment/app/trace_middleware.py
-index 9936932..fb69d56 100644
+index 9936932..76a425c 100644
 --- a/environment/app/trace_middleware.py
 +++ b/environment/app/trace_middleware.py
 @@ -1,12 +1,16 @@
@@ -248,18 +247,19 @@ index 9936932..fb69d56 100644
  
  REQUIRED_STAGES: tuple[str, ...] = (
      "gateway_ingress",
-@@ -15,6 +19,10 @@ REQUIRED_STAGES: tuple[str, ...] = (
+@@ -15,6 +19,11 @@ REQUIRED_STAGES: tuple[str, ...] = (
      "response_emit",
  )
  
 +_TRACEPARENT_RE = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 +_ZERO_TRACE = "0" * 32
 +_ZERO_SPAN = "0" * 16
++_DUMPS = json.dumps
 +
  
  @dataclass
  class TraceContext:
-@@ -26,27 +34,83 @@ class TraceContext:
+@@ -26,27 +35,78 @@ class TraceContext:
  
  
  def parse_traceparent(header: str | None) -> tuple[str, str] | None:
@@ -284,12 +284,8 @@ index 9936932..fb69d56 100644
 +    return f"00-{trace_id}-{span_id}-{flags}"
 +
 +
-+def _new_trace_id() -> str:
-+    return os.urandom(16).hex()
-+
-+
-+def _new_span_id() -> str:
-+    return os.urandom(8).hex()
++def _json_str_or_null(val: str | None) -> str:
++    return "null" if val is None else f'"{val}"'
  
  
  class TraceMiddleware:
@@ -307,7 +303,7 @@ index 9936932..fb69d56 100644
 +    def _ensure_fh(self) -> TextIO:
 +        if self._fh is None or self._fh.closed:
 +            self.trace_path.parent.mkdir(parents=True, exist_ok=True)
-+            self._fh = self.trace_path.open("a", encoding="utf-8", buffering=16384)
++            self._fh = self.trace_path.open("a", encoding="utf-8", buffering=65536)
 +        return self._fh
  
      def start_request_trace(
@@ -315,12 +311,12 @@ index 9936932..fb69d56 100644
      ) -> TraceContext:
 -        raise NotImplementedError("M2 TraceMiddleware is not implemented in M1 baseline")
 +        parsed = parse_traceparent(incoming_traceparent)
-+        root_span_id = _new_span_id()
++        raw_hex = os.urandom(24).hex()
++        fresh_tid, root_span_id = raw_hex[:32], raw_hex[32:]
 +        if parsed is not None:
 +            inc_trace_id, inc_parent_id = parsed
 +            owner = self._trace_owners.get(inc_trace_id)
 +            if owner is not None and owner != tenant_id:
-+                fresh_tid = _new_trace_id()
 +                self._trace_owners[fresh_tid] = tenant_id
 +                return TraceContext(
 +                    trace_id=fresh_tid,
@@ -338,7 +334,6 @@ index 9936932..fb69d56 100644
 +                trace_isolated=False,
 +            )
 +
-+        fresh_tid = _new_trace_id()
 +        self._trace_owners[fresh_tid] = tenant_id
 +        return TraceContext(
 +            trace_id=fresh_tid,
@@ -350,105 +345,60 @@ index 9936932..fb69d56 100644
  
      def emit_request_spans(
          self,
-@@ -63,10 +127,117 @@ class TraceMiddleware:
+@@ -63,10 +123,72 @@ class TraceMiddleware:
          raw_attributes: dict[str, Any],
          error_code: str | None = None,
      ) -> list[dict[str, Any]]:
 -        raise NotImplementedError("M2 span emission is not implemented in M1 baseline")
 +        scrubbed_attrs = scrub_mapping(raw_attributes)
-+        auth_span_id = _new_span_id()
-+        db_span_id = _new_span_id()
-+        emit_span_id = _new_span_id()
++        child_hex = os.urandom(24).hex()
++        auth_span_id, db_span_id, emit_span_id = child_hex[:16], child_hex[16:32], child_hex[32:]
 +
 +        is_err = status_code >= 500 or error_code == "db_error"
-+        db_status = "error" if is_err else "ok"
++        req_status = "error" if is_err else "ok"
 +        auth_ms = round(max(0.5, min(2.0, latency_ms * 0.04)), 2)
 +        emit_ms = round(max(0.5, latency_ms - db_duration_ms - queue_wait_ms - auth_ms), 2)
++        lat_r = round(latency_ms, 2)
++        q_r = round(queue_wait_ms, 2)
++        db_r = round(db_duration_ms, 2)
++        db_total = round(db_duration_ms + queue_wait_ms, 2)
 +
-+        db_attrs = dict(scrubbed_attrs)
++        db_attrs: dict[str, Any] = {}
 +        if error_code:
 +            db_attrs["error_code"] = error_code
++        if scrubbed_attrs.get("error_detail"):
++            db_attrs["error_detail"] = scrubbed_attrs["error_detail"]
 +
-+        spans: list[dict[str, Any]] = [
-+            {
-+                "timestamp": timestamp_iso,
-+                "trace_id": ctx.trace_id,
-+                "span_id": ctx.root_span_id,
-+                "parent_span_id": ctx.parent_span_id,
-+                "tenant_id": ctx.tenant_id,
-+                "shard_id": shard_id,
-+                "tier": tier,
-+                "route": route,
-+                "stage": "gateway_ingress",
-+                "status": "error" if is_err else "ok",
-+                "duration_ms": round(latency_ms, 2),
-+                "queue_wait_ms": round(queue_wait_ms, 2),
-+                "db_duration_ms": round(db_duration_ms, 2),
-+                "status_code": status_code,
-+                "trace_isolated": ctx.trace_isolated,
-+                "attributes": scrubbed_attrs,
-+            },
-+            {
-+                "timestamp": timestamp_iso,
-+                "trace_id": ctx.trace_id,
-+                "span_id": auth_span_id,
-+                "parent_span_id": ctx.root_span_id,
-+                "tenant_id": ctx.tenant_id,
-+                "shard_id": shard_id,
-+                "tier": tier,
-+                "route": route,
-+                "stage": "tenant_auth",
-+                "status": "ok",
-+                "duration_ms": auth_ms,
-+                "queue_wait_ms": 0.0,
-+                "db_duration_ms": 0.0,
-+                "status_code": status_code,
-+                "trace_isolated": ctx.trace_isolated,
-+                "attributes": scrubbed_attrs,
-+            },
-+            {
-+                "timestamp": timestamp_iso,
-+                "trace_id": ctx.trace_id,
-+                "span_id": db_span_id,
-+                "parent_span_id": auth_span_id,
-+                "tenant_id": ctx.tenant_id,
-+                "shard_id": shard_id,
-+                "tier": tier,
-+                "route": route,
-+                "stage": "db_workload",
-+                "status": db_status,
-+                "duration_ms": round(db_duration_ms + queue_wait_ms, 2),
-+                "queue_wait_ms": round(queue_wait_ms, 2),
-+                "db_duration_ms": round(db_duration_ms, 2),
-+                "status_code": status_code,
-+                "trace_isolated": ctx.trace_isolated,
-+                "attributes": db_attrs,
-+            },
-+            {
-+                "timestamp": timestamp_iso,
-+                "trace_id": ctx.trace_id,
-+                "span_id": emit_span_id,
-+                "parent_span_id": ctx.root_span_id,
-+                "tenant_id": ctx.tenant_id,
-+                "shard_id": shard_id,
-+                "tier": tier,
-+                "route": route,
-+                "stage": "response_emit",
-+                "status": "error" if is_err else "ok",
-+                "duration_ms": emit_ms,
-+                "queue_wait_ms": 0.0,
-+                "db_duration_ms": 0.0,
-+                "status_code": status_code,
-+                "trace_isolated": ctx.trace_isolated,
-+                "attributes": scrubbed_attrs,
-+            },
-+        ]
-+
-+        fh = self._ensure_fh()
-+        fh.write(
-+            "\n".join(json.dumps(s, separators=(",", ":")) for s in spans) + "\n"
++        db_span_meta = {
++            "span_id": db_span_id,
++            "parent_span_id": auth_span_id,
++        }
++        iso_b = "true" if ctx.trace_isolated else "false"
++        pfx = (
++            f'{{"timestamp":"{timestamp_iso}","trace_id":"{ctx.trace_id}",'
++            f'"tenant_id":"{ctx.tenant_id}","shard_id":"{shard_id}","tier":"{tier}",'
++            f'"route":"{route}","status_code":{status_code},"trace_isolated":{iso_b},'
 +        )
-+        return spans
++        root_attrs_j = _DUMPS(scrubbed_attrs, separators=(",", ":"))
++        db_attrs_j = _DUMPS(db_attrs, separators=(",", ":")) if db_attrs else "{}"
++        lines = (
++            f'{pfx}"span_id":"{ctx.root_span_id}",'
++            f'"parent_span_id":{_json_str_or_null(ctx.parent_span_id)},'
++            f'"stage":"gateway_ingress","status":"{req_status}","duration_ms":{lat_r},'
++            f'"queue_wait_ms":{q_r},"db_duration_ms":{db_r},"attributes":{root_attrs_j}}}\n'
++            f'{pfx}"span_id":"{auth_span_id}","parent_span_id":"{ctx.root_span_id}",'
++            f'"stage":"tenant_auth","status":"ok","duration_ms":{auth_ms},'
++            f'"queue_wait_ms":0.0,"db_duration_ms":0.0,"attributes":{{}}}}\n'
++            f'{pfx}"span_id":"{db_span_meta["span_id"]}",'
++            f'"parent_span_id":"{db_span_meta["parent_span_id"]}",'
++            f'"stage":"db_workload","status":"{req_status}","duration_ms":{db_total},'
++            f'"queue_wait_ms":{q_r},"db_duration_ms":{db_r},"attributes":{db_attrs_j}}}\n'
++            f'{pfx}"span_id":"{emit_span_id}","parent_span_id":"{ctx.root_span_id}",'
++            f'"stage":"response_emit","status":"{req_status}","duration_ms":{emit_ms},'
++            f'"queue_wait_ms":0.0,"db_duration_ms":0.0,"attributes":{{}}}}\n'
++        )
++        self._ensure_fh().write(lines)
++        return []
  
      def query_tenant_spans(self, tenant_id: str) -> list[dict[str, Any]]:
 -        raise NotImplementedError("M2 tenant trace query is not implemented in M1 baseline")

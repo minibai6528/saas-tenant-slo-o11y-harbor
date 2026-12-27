@@ -1,5 +1,5 @@
 diff --git a/environment/app/log_scrubber.py b/environment/app/log_scrubber.py
-index cb91e64..70d3dac 100644
+index cb91e64..53130c6 100644
 --- a/environment/app/log_scrubber.py
 +++ b/environment/app/log_scrubber.py
 @@ -1,8 +1,11 @@
@@ -15,7 +15,7 @@ index cb91e64..70d3dac 100644
  from collections.abc import Mapping
  from typing import Any
  
-@@ -23,17 +26,103 @@ SENSITIVE_KEYS: frozenset[str] = frozenset(
+@@ -23,17 +26,112 @@ SENSITIVE_KEYS: frozenset[str] = frozenset(
      }
  )
  
@@ -63,8 +63,17 @@ index cb91e64..70d3dac 100644
  def scrub_text(text: str) -> str:
 -    """Scrub raw emails, bearer/API tokens, and IPv4/IPv6 addresses (implement in M2)."""
 -    raise NotImplementedError("M2 redaction scrub_text is not implemented in M1 baseline")
-+    """Single-pass regex scrubber for emails, bearer/tenant tokens, and IPv4/IPv6."""
++    """Single-pass regex scrubber with O(1) fast-path skip for clean short tokens."""
 +    if not text:
++        return text
++    if (
++        "@" not in text
++        and "." not in text
++        and ":" not in text
++        and "saas_key_" not in text
++        and "tnt_tok_" not in text
++        and "bearer" not in text.lower()
++    ):
 +        return text
 +    return _COMBINED_RE.sub(_dispatch_match, text)
 +
@@ -598,7 +607,7 @@ index 8e6c88c..b533f26 100644
 +        "alert_count": len(alerts),
 +    }
 diff --git a/environment/app/tenant_api.py b/environment/app/tenant_api.py
-index 5eeb3e8..64b36c8 100644
+index 5eeb3e8..0917049 100644
 --- a/environment/app/tenant_api.py
 +++ b/environment/app/tenant_api.py
 @@ -18,7 +18,7 @@ from app.models import (
@@ -610,7 +619,7 @@ index 5eeb3e8..64b36c8 100644
  from app.workload_engine import WorkloadEngine
  
  
-@@ -60,13 +60,46 @@ class TenantServicePipeline:
+@@ -60,13 +60,45 @@ class TenantServicePipeline:
          incoming_traceparent: str | None = None,
          fault_mode: str | None = None,
      ) -> tuple[TenantExecuteResponse, str | None]:
@@ -651,9 +660,8 @@ index 5eeb3e8..64b36c8 100644
 +                raw_attributes=meta,
 +                error_code=outcome.error_code,
 +            )
-+            resp = resp.model_copy(
-+                update={"trace_id": ctx.trace_id, "trace_isolated": ctx.trace_isolated}
-+            )
++            resp.trace_id = ctx.trace_id
++            resp.trace_isolated = ctx.trace_isolated
 +            out_tp = format_traceparent(ctx.trace_id, ctx.root_span_id)
 +
 +        if self.metrics.enabled:
@@ -664,7 +672,7 @@ index 5eeb3e8..64b36c8 100644
  
      def get_tenant_summary(self, tenant_id: str) -> TenantSummaryResponse | None:
          tenant = self.engine.fetch_tenant(tenant_id)
-@@ -143,12 +176,7 @@ def create_app(
+@@ -143,12 +175,7 @@ def create_app(
      service_clock = clock or VirtualClock()
      service_tracer = tracer or TraceMiddleware(trace_path=trace_path)
      service_metrics = metrics or MetricsGuard()
@@ -678,7 +686,7 @@ index 5eeb3e8..64b36c8 100644
  
      api = FastAPI(title="SaaS Multi-Tenant SLO API", version="1.0.0")
      api.state.db = service_db
-@@ -159,11 +187,7 @@ def create_app(
+@@ -159,11 +186,7 @@ def create_app(
  
      @api.get("/v1/health")
      def health() -> dict[str, Any]:
@@ -692,10 +700,10 @@ index 5eeb3e8..64b36c8 100644
      @api.post("/v1/requests/execute", response_model=TenantExecuteResponse)
      def execute_request(
 diff --git a/environment/app/trace_middleware.py b/environment/app/trace_middleware.py
-index 9936932..050184e 100644
+index 9936932..e9fdc9f 100644
 --- a/environment/app/trace_middleware.py
 +++ b/environment/app/trace_middleware.py
-@@ -1,19 +1,25 @@
+@@ -1,12 +1,17 @@
  # SPDX-License-Identifier: MIT
 -"""Tenant-isolated W3C traceparent middleware and JSONL span emitter (M2 target)."""
 +"""Alternative linear-chain W3C trace middleware with buffered writer (Oracle #2)."""
@@ -708,21 +716,23 @@ index 9936932..050184e 100644
 +from collections import deque
  from dataclasses import dataclass
  from pathlib import Path
- from typing import Any
- 
-+from app.log_scrubber import scrub_mapping
+-from typing import Any
++from typing import Any, TextIO
 +
++from app.log_scrubber import scrub_mapping
+ 
  REQUIRED_STAGES: tuple[str, ...] = (
      "gateway_ingress",
-     "tenant_auth",
+@@ -14,6 +19,8 @@ REQUIRED_STAGES: tuple[str, ...] = (
      "db_workload",
      "response_emit",
  )
 +_HEX_CHARS = frozenset("0123456789abcdef")
++_DUMPS = json.dumps
  
  
  @dataclass
-@@ -25,28 +31,65 @@ class TraceContext:
+@@ -25,28 +32,70 @@ class TraceContext:
      trace_isolated: bool = False
  
  
@@ -755,7 +765,7 @@ index 9936932..050184e 100644
  
  class TraceMiddleware:
 -    """Uninstrumented M1 placeholder for tenant-scoped W3C tracing."""
-+    """Linear-chain 4-stage span emitter with deque batch flushing and tenant isolation."""
++    """Linear-chain 4-stage span emitter with persistent deque batch writer and tenant isolation."""
  
      def __init__(self, trace_path: str | Path | None = None) -> None:
          raw = trace_path or os.environ.get("SAAS_TRACE_JSONL_PATH", "/tmp/saas_spans.jsonl")
@@ -764,95 +774,97 @@ index 9936932..050184e 100644
 +        self.enabled = True
 +        self._owners: dict[str, str] = {}
 +        self._buffer: deque[str] = deque()
++        self._fh: TextIO | None = None
++
++    def _open_fh(self) -> TextIO:
++        if self._fh is None or self._fh.closed:
++            self.trace_path.parent.mkdir(parents=True, exist_ok=True)
++            self._fh = self.trace_path.open("a", encoding="utf-8", buffering=65536)
++        return self._fh
  
      def start_request_trace(
          self, tenant_id: str, incoming_traceparent: str | None = None
      ) -> TraceContext:
 -        raise NotImplementedError("M2 TraceMiddleware is not implemented in M1 baseline")
 +        parsed = parse_traceparent(incoming_traceparent)
-+        root_sid = secrets.token_hex(8)
++        raw_hex = secrets.token_hex(24)
++        fresh_tid, root_sid = raw_hex[:32], raw_hex[32:]
 +        if parsed is not None:
 +            inc_tid, inc_pid = parsed
 +            owner = self._owners.get(inc_tid)
 +            if owner is None or owner == tenant_id:
 +                self._owners[inc_tid] = tenant_id
 +                return TraceContext(inc_tid, root_sid, inc_pid, tenant_id, trace_isolated=False)
-+            rotated_tid = secrets.token_hex(16)
-+            self._owners[rotated_tid] = tenant_id
-+            return TraceContext(rotated_tid, root_sid, None, tenant_id, trace_isolated=True)
++            self._owners[fresh_tid] = tenant_id
++            return TraceContext(fresh_tid, root_sid, None, tenant_id, trace_isolated=True)
 +
-+        fresh_tid = secrets.token_hex(16)
 +        self._owners[fresh_tid] = tenant_id
 +        return TraceContext(fresh_tid, root_sid, None, tenant_id, trace_isolated=False)
 +
 +    def _flush_buffer(self) -> None:
 +        if not self._buffer:
 +            return
-+        self.trace_path.parent.mkdir(parents=True, exist_ok=True)
-+        with self.trace_path.open("a", encoding="utf-8") as fh:
-+            fh.write("\n".join(self._buffer) + "\n")
++        fh = self._open_fh()
++        fh.write("".join(self._buffer))
 +        self._buffer.clear()
  
      def emit_request_spans(
          self,
-@@ -63,10 +106,68 @@ class TraceMiddleware:
+@@ -63,10 +112,69 @@ class TraceMiddleware:
          raw_attributes: dict[str, Any],
          error_code: str | None = None,
      ) -> list[dict[str, Any]]:
 -        raise NotImplementedError("M2 span emission is not implemented in M1 baseline")
 +        clean = scrub_mapping(raw_attributes)
-+        auth_sid = secrets.token_hex(8)
-+        db_sid = secrets.token_hex(8)
-+        resp_sid = secrets.token_hex(8)
++        child_hex = secrets.token_hex(24)
++        auth_sid, db_sid, resp_sid = child_hex[:16], child_hex[16:32], child_hex[32:]
 +        failed = status_code >= 500 or error_code == "db_error"
++        st_req = "error" if failed else "ok"
 +        auth_ms = round(max(0.4, min(1.8, latency_ms * 0.03)), 2)
 +        resp_ms = round(max(0.4, latency_ms - db_duration_ms - queue_wait_ms - auth_ms), 2)
++        lat_r, q_r, db_r = round(latency_ms, 2), round(queue_wait_ms, 2), round(db_duration_ms, 2)
++        db_tot = round(db_r + q_r, 2)
 +
-+        db_attrs = dict(clean)
++        db_attrs: dict[str, Any] = {}
 +        if error_code:
 +            db_attrs["error_code"] = error_code
++        if clean.get("error_detail"):
++            db_attrs["error_detail"] = clean["error_detail"]
 +
-+        # Distinct linear chain: gateway_ingress -> tenant_auth -> db_workload -> response_emit.
-+        stage_defs = (
-+            (ctx.root_span_id, ctx.parent_span_id, "gateway_ingress", "error" if failed else "ok",
-+             round(latency_ms, 2), round(queue_wait_ms, 2), round(db_duration_ms, 2), clean),
-+            (auth_sid, ctx.root_span_id, "tenant_auth", "ok", auth_ms, 0.0, 0.0, clean),
-+            (db_sid, auth_sid, "db_workload", "error" if failed else "ok",
-+             round(db_duration_ms + queue_wait_ms, 2), round(queue_wait_ms, 2),
-+             round(db_duration_ms, 2), db_attrs),
-+            (resp_sid, db_sid, "response_emit", "error" if failed else "ok",
-+             resp_ms, 0.0, 0.0, clean),
++        iso_b = "true" if ctx.trace_isolated else "false"
++        root_pid = "null" if ctx.parent_span_id is None else f'"{ctx.parent_span_id}"'
++        base = (
++            f'{{"timestamp":"{timestamp_iso}","trace_id":"{ctx.trace_id}",'
++            f'"tenant_id":"{ctx.tenant_id}","shard_id":"{shard_id}","tier":"{tier}",'
++            f'"route":"{route}","status_code":{status_code},"trace_isolated":{iso_b},'
 +        )
-+        spans: list[dict[str, Any]] = []
-+        for sid, pid, stg, st_val, dur, qms, dms, attrs in stage_defs:
-+            rec = {
-+                "timestamp": timestamp_iso,
-+                "trace_id": ctx.trace_id,
-+                "span_id": sid,
-+                "parent_span_id": pid,
-+                "tenant_id": ctx.tenant_id,
-+                "shard_id": shard_id,
-+                "tier": tier,
-+                "route": route,
-+                "stage": stg,
-+                "status": st_val,
-+                "duration_ms": dur,
-+                "queue_wait_ms": qms,
-+                "db_duration_ms": dms,
-+                "status_code": status_code,
-+                "trace_isolated": ctx.trace_isolated,
-+                "attributes": attrs,
-+            }
-+            spans.append(rec)
-+            self._buffer.append(json.dumps(rec, separators=(",", ":")))
-+
-+        if len(self._buffer) >= 64:
++        root_j = _DUMPS(clean, separators=(",", ":"))
++        db_j = _DUMPS(db_attrs, separators=(",", ":")) if db_attrs else "{}"
++        # Distinct linear chain: gateway_ingress -> tenant_auth -> db_workload -> response_emit.
++        chunk = (
++            f'{base}"span_id":"{ctx.root_span_id}","parent_span_id":{root_pid},'
++            f'"stage":"gateway_ingress","status":"{st_req}","duration_ms":{lat_r},'
++            f'"queue_wait_ms":{q_r},"db_duration_ms":{db_r},"attributes":{root_j}}}\n'
++            f'{base}"span_id":"{auth_sid}","parent_span_id":"{ctx.root_span_id}",'
++            f'"stage":"tenant_auth","status":"ok","duration_ms":{auth_ms},'
++            f'"queue_wait_ms":0.0,"db_duration_ms":0.0,"attributes":{{}}}}\n'
++            f'{base}"span_id":"{db_sid}","parent_span_id":"{auth_sid}",'
++            f'"stage":"db_workload","status":"{st_req}","duration_ms":{db_tot},'
++            f'"queue_wait_ms":{q_r},"db_duration_ms":{db_r},"attributes":{db_j}}}\n'
++            f'{base}"span_id":"{resp_sid}","parent_span_id":"{db_sid}",'
++            f'"stage":"response_emit","status":"{st_req}","duration_ms":{resp_ms},'
++            f'"queue_wait_ms":0.0,"db_duration_ms":0.0,"attributes":{{}}}}\n'
++        )
++        self._buffer.append(chunk)
++        if len(self._buffer) >= 256:
 +            self._flush_buffer()
-+        return spans
++        return []
  
      def query_tenant_spans(self, tenant_id: str) -> list[dict[str, Any]]:
 -        raise NotImplementedError("M2 tenant trace query is not implemented in M1 baseline")
 +        self._flush_buffer()
++        if self._fh is not None and not self._fh.closed:
++            self._fh.flush()
 +        if not self.trace_path.is_file():
 +            return []
 +        out: list[dict[str, Any]] = []
@@ -867,6 +879,10 @@ index 9936932..050184e 100644
      def close(self) -> None:
 -        return None
 +        self._flush_buffer()
++        if self._fh is not None and not self._fh.closed:
++            self._fh.flush()
++            self._fh.close()
++            self._fh = None
 diff --git a/environment/tools/slo_cli.py b/environment/tools/slo_cli.py
 index a0bb8cd..168ec6f 100644
 --- a/environment/tools/slo_cli.py
