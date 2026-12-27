@@ -1,0 +1,18 @@
+ Container ch17308-db-1 Running 
+ Container ch17308-db-1 Waiting 
+ Container ch17308-db-1 Healthy 
+ Container ch17308-grader-run-387ad5c1997e Creating 
+ Container ch17308-grader-run-387ad5c1997e Created 
+Negative Control Verification Report (saas_tenant_slo_o11y_harbor)
+======================================================================
+- control_1_cross_tenant_trace_leak: REJECTED (PASS) | exit=1
+  desc: Disable cross-tenant ownership check so tenant B reuses tenant A trace_id
+  evidence: /tests/test_pillar1_baseline_tracing.py:109: AssertionError: assert '1234567890abcdef1234567890abcdef' != '1234567890abcdef1234567890abcdef'
+- control_2_unbounded_user_id_metric_cardinality: REJECTED (PASS) | exit=2
+  desc: Register banned high-cardinality user_id label on Prometheus request counter
+  evidence: E   ValueError: Banned high-cardinality Prometheus label(s): ['user_id']
+- control_3_unredacted_email_in_structured_log: REJECTED (PASS) | exit=1
+  desc: Bypass email regex redaction so raw tenant email leaks into structured spans
+  evidence: /tests/test_pillar1_baseline_tracing.py:171: AssertionError: assert ['ops@tenant005.example.test'] == []
+======================================================================
+SUMMARY: 3/3 negative controls rejected (PASS)

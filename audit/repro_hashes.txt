@@ -1,0 +1,7 @@
+task_id=saas_tenant_slo_o11y_harbor
+seed=173081
+build_1_cold_seconds=21
+build_1_seed_sha256=df8c8a7e1f74a12ee92b6ae0712250393708bf7d68b5de83683b3f196d97e7e1
+build_2_cold_seconds=21
+build_2_seed_sha256=df8c8a7e1f74a12ee92b6ae0712250393708bf7d68b5de83683b3f196d97e7e1
+match=IDENTICAL

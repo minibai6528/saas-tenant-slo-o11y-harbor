@@ -1,0 +1,13 @@
+{
+  "compare_hash": "df8c8a7e1f74a12ee92b6ae0712250393708bf7d68b5de83683b3f196d97e7e1",
+  "identical_across_cold_builds": true,
+  "identical_within_build": true,
+  "requests": 3800,
+  "run1_sha256": "df8c8a7e1f74a12ee92b6ae0712250393708bf7d68b5de83683b3f196d97e7e1",
+  "run2_sha256": "df8c8a7e1f74a12ee92b6ae0712250393708bf7d68b5de83683b3f196d97e7e1",
+  "schema_version": "1.0",
+  "seed": 173081,
+  "status": "PASS",
+  "task_id": "saas_tenant_slo_o11y_harbor",
+  "tenants": 35
+}

@@ -1,0 +1,38 @@
+ Container ch17308-db-1 Running 
+ Container ch17308-db-1 Waiting 
+ Container ch17308-db-1 Healthy 
+ Container ch17308-grader-run-6d0b1b52c315 Creating 
+ Container ch17308-grader-run-6d0b1b52c315 Created 
+patching file environment/app/log_scrubber.py
+patching file environment/app/metrics_guard.py
+patching file environment/app/neighbor_profiler.py
+patching file environment/app/slo_budget.py
+patching file environment/app/tenant_api.py
+patching file environment/app/trace_middleware.py
+patching file environment/tools/slo_cli.py
+patching file environment/tools/trace_triage.py
+ruff check: All checks passed!
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-8.3.4, pluggy-1.7.0 -- /usr/local/bin/python3
+cachedir: /tmp/pytest_cache
+rootdir: /tests
+plugins: anyio-4.16.0
+collecting ... collected 14 items
+
+../tests/test_outputs.py::test_m1_seed_and_baseline_tenant_api_work PASSED [  7%]
+../tests/test_outputs.py::test_m2_deterministic_pii_and_token_redaction PASSED [ 14%]
+../tests/test_outputs.py::test_m2_tenant_isolated_trace_propagation PASSED [ 21%]
+../tests/test_outputs.py::test_m3_exact_decimal_slo_error_budgets_and_report PASSED [ 28%]
+../tests/test_outputs.py::test_m3_prometheus_metrics_bounded_cardinality PASSED [ 35%]
+../tests/test_outputs.py::test_m4_noisy_neighbor_latency_attribution PASSED [ 42%]
+../tests/test_outputs.py::test_m4_virtual_clock_slo_burn_and_silent_drift_alerts PASSED [ 50%]
+../tests/test_outputs.py::test_m4_tenant_api_v1_parity_and_overhead_under_5_pct PASSED [ 57%]
+../tests/test_outputs.py::test_m4_trace_triage_and_slo_cli_end_to_end PASSED [ 64%]
+../tests/test_anti_cheat.py::test_isolation_no_external_network_egress PASSED [ 71%]
+../tests/test_anti_cheat.py::test_isolation_tests_mount_readonly PASSED  [ 78%]
+../tests/test_anti_cheat.py::test_virtual_clock_integrity_and_no_wall_clock_in_slo_modules PASSED [ 85%]
+../tests/test_anti_cheat.py::test_no_hardcoded_seed_literals_and_unseen_seed_generalizes PASSED [ 92%]
+../tests/test_anti_cheat.py::test_no_banned_prometheus_labels_in_source PASSED [100%]
+
+============================== 14 passed in 8.75s ==============================
+

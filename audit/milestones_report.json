@@ -1,0 +1,98 @@
+{
+  "acyclic": true,
+  "checkpoints": {
+    "m1": {
+      "checkpoint_dir": "/workspace/saas_tenant_slo_o11y_harbor/checkpoints/m1",
+      "exists": true,
+      "script": "/workspace/saas_tenant_slo_o11y_harbor/checkpoints/m1/verify.sh"
+    },
+    "m2": {
+      "checkpoint_dir": "/workspace/saas_tenant_slo_o11y_harbor/checkpoints/m2",
+      "exists": true,
+      "script": "/workspace/saas_tenant_slo_o11y_harbor/checkpoints/m2/verify.sh"
+    },
+    "m3": {
+      "checkpoint_dir": "/workspace/saas_tenant_slo_o11y_harbor/checkpoints/m3",
+      "exists": true,
+      "script": "/workspace/saas_tenant_slo_o11y_harbor/checkpoints/m3/verify.sh"
+    },
+    "m4": {
+      "checkpoint_dir": "/workspace/saas_tenant_slo_o11y_harbor/checkpoints/m4",
+      "exists": true,
+      "script": "/workspace/saas_tenant_slo_o11y_harbor/checkpoints/m4/verify.sh"
+    }
+  },
+  "cycle_nodes": [],
+  "dag_path": "/workspace/saas_tenant_slo_o11y_harbor/milestones/DAG.json",
+  "errors": [],
+  "milestone_count": 4,
+  "replay_executed": true,
+  "replay_results": {
+    "m1": {
+      "duration_ms": 5703.74,
+      "exit_code": 0,
+      "passed": true,
+      "script": "/workspace/saas_tenant_slo_o11y_harbor/checkpoints/m1/verify.sh",
+      "stderr_tail": " Container ch17308-db-1 Running \n Container ch17308-db-1 Waiting \n Container ch17308-db-1 Healthy \n Container ch17308-db-1 Running \n Container ch17308-db-1 Waiting \n Container ch17308-db-1 Healthy \n Container ch17308-grader-run-a3cc24e19304 Creating \n Container ch17308-grader-run-a3cc24e19304 Created \n",
+      "stdout_tail": ".                                                                        [100%]\n1 passed, 8 deselected in 2.98s\nM1 boundary check OK: M2-M4 unimplemented in baseline\n"
+    },
+    "m2": {
+      "duration_ms": 5931.24,
+      "exit_code": 0,
+      "passed": true,
+      "script": "/workspace/saas_tenant_slo_o11y_harbor/checkpoints/m2/verify.sh",
+      "stderr_tail": " Container ch17308-db-1 Running \n Container ch17308-db-1 Waiting \n Container ch17308-db-1 Healthy \n Container ch17308-db-1 Running \n Container ch17308-db-1 Waiting \n Container ch17308-db-1 Healthy \n Container ch17308-grader-run-df851c7dc1be Creating \n Container ch17308-grader-run-df851c7dc1be Created \n",
+      "stdout_tail": "...                                                                      [100%]\n3 passed, 6 deselected in 3.15s\nM2 boundary check OK: M3 /metrics not yet enabled\n"
+    },
+    "m3": {
+      "duration_ms": 6342.44,
+      "exit_code": 0,
+      "passed": true,
+      "script": "/workspace/saas_tenant_slo_o11y_harbor/checkpoints/m3/verify.sh",
+      "stderr_tail": " Container ch17308-db-1 Running \n Container ch17308-db-1 Waiting \n Container ch17308-db-1 Healthy \n Container ch17308-db-1 Running \n Container ch17308-db-1 Waiting \n Container ch17308-db-1 Healthy \n Container ch17308-grader-run-42a78a7afea2 Creating \n Container ch17308-grader-run-42a78a7afea2 Created \n",
+      "stdout_tail": ".....                                                                    [100%]\n5 passed, 4 deselected in 3.56s\nM3 boundary check OK: M4 alerts and attribution not yet enabled\n"
+    },
+    "m4": {
+      "duration_ms": 8286.42,
+      "exit_code": 0,
+      "passed": true,
+      "script": "/workspace/saas_tenant_slo_o11y_harbor/checkpoints/m4/verify.sh",
+      "stderr_tail": " Container ch17308-db-1 Running \n Container ch17308-db-1 Waiting \n Container ch17308-db-1 Healthy \n Container ch17308-db-1 Running \n Container ch17308-db-1 Waiting \n Container ch17308-db-1 Healthy \n Container ch17308-grader-run-fc72fe268528 Creating \n Container ch17308-grader-run-fc72fe268528 Created \n",
+      "stdout_tail": ".........                                                                [100%]\n9 passed in 5.69s\n"
+    }
+  },
+  "repo_root": "/workspace/saas_tenant_slo_o11y_harbor",
+  "status": "PASS",
+  "topological_order": [
+    "m1",
+    "m2",
+    "m3",
+    "m4"
+  ],
+  "trace": {
+    "errors": [],
+    "path": "/workspace/saas_tenant_slo_o11y_harbor/milestones/trace.jsonl",
+    "summary": {
+      "event_count": 8,
+      "milestones_covered": [
+        "m1",
+        "m2",
+        "m3",
+        "m4"
+      ],
+      "milestones_uncovered": [],
+      "per_milestone_events": {
+        "m1": 2,
+        "m2": 2,
+        "m3": 2,
+        "m4": 2
+      },
+      "total_input_tokens": 39830,
+      "total_output_tokens": 19000,
+      "total_wait_ms": 16992.9
+    },
+    "valid": true,
+    "warnings": []
+  },
+  "warnings": []
+}

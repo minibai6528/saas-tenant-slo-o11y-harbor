@@ -1,0 +1,297 @@
+ Container ch17308-db-1 Running 
+ Container ch17308-db-1 Waiting 
+ Container ch17308-db-1 Healthy 
+ Container ch17308-grader-run-a5ae4575fa63 Creating 
+ Container ch17308-grader-run-a5ae4575fa63 Created 
+.FFFFFFFF                                                                [100%]
+=================================== FAILURES ===================================
+________________ test_m2_deterministic_pii_and_token_redaction _________________
+
+seeded_db = (<app.db.DatabaseClient object at 0x7f5f9ac3e2d0>, {'requests': 3800, 'seed': 173081, 'sha256': 'df8c8a7e1f74a12ee92b6ae0712250393708bf7d68b5de83683b3f196d97e7e1', 'tenants': 35})
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_m2_deterministic_pii_and_0')
+
+    def test_m2_deterministic_pii_and_token_redaction(seeded_db: Any, tmp_path: Path) -> None:
+        """M2: Zero raw emails, IPv4/IPv6, bearer tokens, or tenant API keys in spans or errors."""
+        db, _ = seeded_db
+>       h1 = hash_token("Ops.Lead@Tenant005.Example.Test ")
+
+/tests/test_pillar1_baseline_tracing.py:161: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+value = 'Ops.Lead@Tenant005.Example.Test '
+
+    def hash_token(value: str) -> str:
+        """Return deterministic sha256:<12hex> hash for sensitive values (implement in M2)."""
+>       raise NotImplementedError("M2 redaction hash_token is not implemented in M1 baseline")
+E       NotImplementedError: M2 redaction hash_token is not implemented in M1 baseline
+
+environment/app/log_scrubber.py:29: NotImplementedError
+__________________ test_m2_tenant_isolated_trace_propagation ___________________
+
+seeded_db = (<app.db.DatabaseClient object at 0x7f5f9ac3e2d0>, {'requests': 3800, 'seed': 173081, 'sha256': 'df8c8a7e1f74a12ee92b6ae0712250393708bf7d68b5de83683b3f196d97e7e1', 'tenants': 35})
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_m2_tenant_isolated_trace_0')
+
+    def test_m2_tenant_isolated_trace_propagation(seeded_db: Any, tmp_path: Path) -> None:
+        """M2: Valid W3C 4-stage spans with strict cross-tenant traceparent isolation."""
+        db, _ = seeded_db
+        trace_file = tmp_path / "m2_traces.jsonl"
+        app = create_app(db=db, clock=VirtualClock(), trace_path=trace_file)
+        reqs = load_seeded_requests(db, limit=25)
+    
+        req_a = next(r for r in reqs if r.tenant_id != "tenant_002").model_copy(
+            update={"request_id": "req_iso_a", "tenant_id": "tenant_001"}
+        )
+        req_a2 = req_a.model_copy(update={"request_id": "req_iso_a2"})
+        req_b = req_a.model_copy(update={"request_id": "req_iso_b", "tenant_id": "tenant_002"})
+    
+        incoming_tid = "1234567890abcdef1234567890abcdef"
+        incoming_parent = "fedcba0987654321"
+        incoming_tp = f"00-{incoming_tid}-{incoming_parent}-01"
+    
+>       assert parse_traceparent(incoming_tp) == (incoming_tid, incoming_parent)
+
+/tests/test_pillar1_baseline_tracing.py:68: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+header = '00-1234567890abcdef1234567890abcdef-fedcba0987654321-01'
+
+    def parse_traceparent(header: str | None) -> tuple[str, str] | None:
+        """Parse W3C traceparent header (implement in M2)."""
+>       raise NotImplementedError("M2 parse_traceparent is not implemented in M1 baseline")
+E       NotImplementedError: M2 parse_traceparent is not implemented in M1 baseline
+
+environment/app/trace_middleware.py:30: NotImplementedError
+______________ test_m3_exact_decimal_slo_error_budgets_and_report ______________
+
+seeded_db = (<app.db.DatabaseClient object at 0x7f5f9ac3e2d0>, {'requests': 3800, 'seed': 173081, 'sha256': 'df8c8a7e1f74a12ee92b6ae0712250393708bf7d68b5de83683b3f196d97e7e1', 'tenants': 35})
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_m3_exact_decimal_slo_erro0')
+
+    def test_m3_exact_decimal_slo_error_budgets_and_report(seeded_db: Any, tmp_path: Path) -> None:
+        """M3: Exact Decimal ROUND_HALF_EVEN SLO budgets with zero float drift + /v1/slo/report."""
+        db, _ = seeded_db
+    
+        # Case 1: 99.9% SLO (9990 bps -> 0.0010 error budget), 3 errors in 1000 requests -> 3.0000x burn
+>       b1 = compute_tenant_slo_budget(
+            "tenant_exact_a",
+            slo_availability_bps=9990,
+            slo_p95_ms=120,
+            total_requests=1000,
+            error_requests=3,
+            latencies_ms=[Decimal("40.00")] * 94 + [Decimal("125.50")] * 6,
+        )
+
+/tests/test_pillar2_metrics_slo.py:84: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+tenant_id = 'tenant_exact_a', slo_availability_bps = 9990, slo_p95_ms = 120
+total_requests = 1000, error_requests = 3
+latencies_ms = [Decimal('40.00'), Decimal('40.00'), Decimal('40.00'), Decimal('40.00'), Decimal('40.00'), Decimal('40.00'), ...]
+
+    def compute_tenant_slo_budget(
+        tenant_id: str,
+        slo_availability_bps: int,
+        slo_p95_ms: int,
+        total_requests: int,
+        error_requests: int,
+        latencies_ms: Sequence[Decimal | float | int | str],
+    ) -> dict[str, Any]:
+        """Compute exact Decimal per-tenant SLO error budget and burn rate (implement in M3)."""
+>       raise NotImplementedError("M3 compute_tenant_slo_budget is not implemented in M1 baseline")
+E       NotImplementedError: M3 compute_tenant_slo_budget is not implemented in M1 baseline
+
+environment/app/slo_budget.py:20: NotImplementedError
+________________ test_m3_prometheus_metrics_bounded_cardinality ________________
+
+seeded_db = (<app.db.DatabaseClient object at 0x7f5f9ac3e2d0>, {'requests': 3800, 'seed': 173081, 'sha256': 'df8c8a7e1f74a12ee92b6ae0712250393708bf7d68b5de83683b3f196d97e7e1', 'tenants': 35})
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_m3_prometheus_metrics_bou0')
+
+    def test_m3_prometheus_metrics_bounded_cardinality(seeded_db: Any, tmp_path: Path) -> None:
+        """M3: Replaying 3,800 requests across 35 tenants stays < 350 series with 0 banned labels."""
+        db, _ = seeded_db
+        app = create_app(db=db, clock=VirtualClock(), trace_path=tmp_path / "m3_metrics.jsonl")
+        guard: MetricsGuard = app.state.metrics
+>       assert guard.enabled is True
+E       assert False is True
+E        +  where False = <app.metrics_guard.MetricsGuard object at 0x7f5f9aca03b0>.enabled
+
+/tests/test_pillar2_metrics_slo.py:25: AssertionError
+__________________ test_m4_noisy_neighbor_latency_attribution __________________
+
+seeded_db = (<app.db.DatabaseClient object at 0x7f5f9ac3e2d0>, {'requests': 3800, 'seed': 173081, 'sha256': 'df8c8a7e1f74a12ee92b6ae0712250393708bf7d68b5de83683b3f196d97e7e1', 'tenants': 35})
+
+    def test_m4_noisy_neighbor_latency_attribution(seeded_db: Any) -> None:
+        """M4: Attributes noisy neighbors on seed=173081 & custom streams with 0 false attributions."""
+        db, _ = seeded_db
+        seeded_events = load_seeded_event_dicts(db)
+>       report = attribute_noisy_neighbors(seeded_events)
+
+/tests/test_pillar3_alerts_neighbors.py:69: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+events = [{'db_duration_ms': 27.28, 'duration_ms': 42.25, 'latency_ms': 42.25, 'queue_wait_ms': 10.28, ...}, {'db_duration_ms':..._ms': 4.9, ...}, {'db_duration_ms': 12.15, 'duration_ms': 26.89, 'latency_ms': 26.89, 'queue_wait_ms': 11.2, ...}, ...]
+
+    def attribute_noisy_neighbors(
+        events: Iterable[dict[str, Any]],
+        *,
+        window_seconds: int = 300,
+        min_shard_requests: int = 20,
+        share_threshold: Decimal = Decimal("0.45"),
+        queue_inflation_ms: Decimal = Decimal("50.0"),
+    ) -> dict[str, Any]:
+        """Attribute shared-shard victim latency spikes to bursty neighbor tenants (M4)."""
+>       raise NotImplementedError("M4 attribute_noisy_neighbors is not implemented in M1 baseline")
+E       NotImplementedError: M4 attribute_noisy_neighbors is not implemented in M1 baseline
+
+environment/app/neighbor_profiler.py:20: NotImplementedError
+____________ test_m4_virtual_clock_slo_burn_and_silent_drift_alerts ____________
+
+    def test_m4_virtual_clock_slo_burn_and_silent_drift_alerts() -> None:
+        """M4: Fast/slow burn + >3-sigma silent drift fire accurately with 0 false positives."""
+        # 1) Healthy steady-state 10 windows -> strictly ZERO false-positive alerts.
+        healthy_specs = [
+            {"total": 100, "errors": 0, "base_ms": 48.0 + (i % 3), "high_ms": 62.0 + (i % 4)}
+            for i in range(10)
+        ]
+>       healthy_rep = evaluate_slo_windows(
+            build_virtual_slo_windows(healthy_specs, start_iso="2026-05-01T00:00:00+00:00")
+        )
+
+/tests/test_pillar3_alerts_neighbors.py:22: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+events = [{'attributes': {}, 'db_duration_ms': 39.5, 'duration_ms': 48.0, 'latency_ms': 48.0, ...}, {'attributes': {}, 'db_dura...latency_ms': 50.0, ...}, {'attributes': {}, 'db_duration_ms': 39.5, 'duration_ms': 48.0, 'latency_ms': 48.0, ...}, ...]
+
+    def evaluate_slo_windows(
+        events: Iterable[dict[str, Any]],
+        *,
+        window_seconds: int = 300,
+        slo_availability_bps: int = 9950,
+        slo_p95_ms: int = 200,
+        fast_burn_threshold: Decimal = Decimal("14.4"),
+        slow_burn_threshold: Decimal = Decimal("6.0"),
+        drift_sigma: Decimal = Decimal("3.0"),
+        min_baseline_windows: int = 6,
+    ) -> dict[str, Any]:
+        """Evaluate VirtualClock tumbling SLO windows for burn-rate and silent drift (M4)."""
+>       raise NotImplementedError("M4 evaluate_slo_windows is not implemented in M1 baseline")
+E       NotImplementedError: M4 evaluate_slo_windows is not implemented in M1 baseline
+
+environment/app/slo_budget.py:35: NotImplementedError
+____________ test_m4_tenant_api_v1_parity_and_overhead_under_5_pct _____________
+
+seeded_db = (<app.db.DatabaseClient object at 0x7f5f9ac3e2d0>, {'requests': 3800, 'seed': 173081, 'sha256': 'df8c8a7e1f74a12ee92b6ae0712250393708bf7d68b5de83683b3f196d97e7e1', 'tenants': 35})
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_m4_tenant_api_v1_parity_a0')
+
+    def test_m4_tenant_api_v1_parity_and_overhead_under_5_pct(
+        seeded_db: Any, tmp_path: Path
+    ) -> None:
+        """M4: 100% V1 tenant API business parity and <5.0% p95 observability overhead."""
+        db, _ = seeded_db
+        reqs = load_seeded_requests(db, limit=240)
+    
+        with db.cursor(commit=True) as cur:
+            cur.execute("TRUNCATE TABLE quota_usage")
+            cur.execute(
+                "SELECT tenant_id, tier, shard_id, slo_availability_bps, slo_p95_ms, quota_rpm, active "
+                "FROM tenants"
+            )
+            tenant_cache = {str(r[0]): tuple(r) for r in cur.fetchall()}
+    
+        base_engine = WorkloadEngine(db, VirtualClock())
+        base_outputs: list[tuple[Any, ...]] = []
+        pg_base_durs: list[float] = []
+        for req in reqs:
+            t0 = time.perf_counter()
+            out = base_engine.execute(req).response
+            pg_base_durs.append((time.perf_counter() - t0) * 1000.0)
+            base_outputs.append(_parity_tuple(out))
+    
+        with db.cursor(commit=True) as cur:
+            cur.execute("TRUNCATE TABLE quota_usage")
+        trace_file = tmp_path / "m4_parity.jsonl"
+        tracer = TraceMiddleware(trace_path=trace_file)
+        metrics = MetricsGuard()
+>       assert tracer.enabled is True and metrics.enabled is True
+E       assert (False is True)
+E        +  where False = <app.trace_middleware.TraceMiddleware object at 0x7f5f9acdb260>.enabled
+
+/tests/test_pillar4_triage_parity_overhead.py:182: AssertionError
+_________________ test_m4_trace_triage_and_slo_cli_end_to_end __________________
+
+seeded_db = (<app.db.DatabaseClient object at 0x7f5f9ac3e2d0>, {'requests': 3800, 'seed': 173081, 'sha256': 'df8c8a7e1f74a12ee92b6ae0712250393708bf7d68b5de83683b3f196d97e7e1', 'tenants': 35})
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_m4_trace_triage_and_slo_c0')
+
+    def test_m4_trace_triage_and_slo_cli_end_to_end(seeded_db: Any, tmp_path: Path) -> None:
+        """M4: trace_triage & slo_cli accurately report slow/failing/isolated traces with 0 leaks."""
+        db, _ = seeded_db
+        trace_file = tmp_path / "m4_triage.jsonl"
+        app = create_app(db=db, clock=VirtualClock(), trace_path=trace_file)
+        reqs = load_seeded_requests(db, limit=6)
+    
+        req_ok = reqs[0].model_copy(update={"request_id": "req_tr_ok", "tenant_id": "tenant_001"})
+        req_slow = reqs[1].model_copy(update={"request_id": "req_tr_slow", "tenant_id": "tenant_001"})
+        req_fail = reqs[2].model_copy(
+            update={
+                "request_id": "req_tr_fail",
+                "tenant_id": "tenant_002",
+                "actor_email": "incident.ops@tenant002.example.test",
+                "client_ip": "198.51.100.144",
+                "error_detail": (
+                    "db fail for incident.ops@tenant002.example.test saas_key_1234567890abcdef"
+                ),
+            }
+        )
+    
+        _, _, b_ok = asgi_request(
+            app, "POST", "/v1/requests/execute", json_body=req_ok.model_dump(mode="json")
+        )
+        _, _, b_slow = asgi_request(
+            app,
+            "POST",
+            "/v1/requests/execute",
+            json_body=req_slow.model_dump(mode="json"),
+            headers={"X-Tenant-Fault-Mode": "db_slow_ms:180"},
+        )
+        _, _, b_fail = asgi_request(
+            app,
+            "POST",
+            "/v1/requests/execute",
+            json_body=req_fail.model_dump(mode="json"),
+            headers={"X-Tenant-Fault-Mode": "db_error"},
+        )
+        app.state.tracer.close()
+    
+        tid_ok = json.loads(b_ok)["trace_id"]
+        tid_slow = json.loads(b_slow)["trace_id"]
+        tid_fail = json.loads(b_fail)["trace_id"]
+    
+>       res_slow = triage_file(trace_file, trace_id=tid_slow)
+
+/tests/test_pillar4_triage_parity_overhead.py:75: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+spans_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_m4_trace_triage_and_slo_c0/m4_triage.jsonl')
+
+    def triage_file(
+        spans_path: str | Path,
+        *,
+        tenant_id: str | None = None,
+        trace_id: str | None = None,
+        failing_only: bool = False,
+        top: int | None = None,
+    ) -> dict[str, Any]:
+        """Load JSONL spans and triage traces with tenant-isolation auditing (M4)."""
+>       raise NotImplementedError("M4 triage_file is not implemented in M1 baseline")
+E       NotImplementedError: M4 triage_file is not implemented in M1 baseline
+
+environment/tools/trace_triage.py:30: NotImplementedError
+=========================== short test summary info ============================
+FAILED ../tests/test_outputs.py::test_m2_deterministic_pii_and_token_redaction
+FAILED ../tests/test_outputs.py::test_m2_tenant_isolated_trace_propagation - ...
+FAILED ../tests/test_outputs.py::test_m3_exact_decimal_slo_error_budgets_and_report
+FAILED ../tests/test_outputs.py::test_m3_prometheus_metrics_bounded_cardinality
+FAILED ../tests/test_outputs.py::test_m4_noisy_neighbor_latency_attribution
+FAILED ../tests/test_outputs.py::test_m4_virtual_clock_slo_burn_and_silent_drift_alerts
+FAILED ../tests/test_outputs.py::test_m4_tenant_api_v1_parity_and_overhead_under_5_pct
+FAILED ../tests/test_outputs.py::test_m4_trace_triage_and_slo_cli_end_to_end
+8 failed, 1 passed in 4.00s
