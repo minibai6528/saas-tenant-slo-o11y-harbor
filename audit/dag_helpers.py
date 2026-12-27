@@ -22,7 +22,7 @@ REQUIRED_TRACE_FIELDS: tuple[str, ...] = (
 def _is_real_number(value: Any) -> bool:
     if isinstance(value, bool):
         return False
-    return isinstance(value, (int, float)) and not math.isnan(value) and not math.isinf(value)
+    return isinstance(value, int | float) and not math.isnan(value) and not math.isinf(value)
 
 
 def _is_nonneg_int(value: Any) -> bool:
@@ -32,7 +32,7 @@ def _is_nonneg_int(value: Any) -> bool:
 def _parse_timestamp(value: Any) -> tuple[bool, float | None, str | None]:
     if isinstance(value, bool):
         return False, None, "timestamp must be ISO-8601 string or epoch number"
-    if isinstance(value, (int, float)):
+    if isinstance(value, int | float):
         if math.isnan(value) or math.isinf(value) or value <= 0:
             return False, None, "numeric timestamp must be positive finite number"
         return True, float(value), None

@@ -20,7 +20,7 @@ def build_virtual_slo_windows(
     clk = VirtualClock(start_iso)
     events: list[dict[str, Any]] = []
     seq = 0
-    for w_idx, spec in enumerate(window_specs):
+    for spec in window_specs:
         total = int(spec.get("total", 100))
         errors = int(spec.get("errors", 0))
         base_ms = float(spec.get("base_ms", 45.0))
